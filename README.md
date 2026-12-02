@@ -1,0 +1,2 @@
+# MBCWebGamePractice
+ncai 수업용. 게임 기획은 Readme 및 위키에 작성
