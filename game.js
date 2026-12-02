@@ -7,10 +7,43 @@
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const W = canvas.width;
-const H = canvas.height;
+// 게임 내부 좌표계는 960x540 고정. 실제 캔버스는 창 전체 크기로 맞추고 비율 유지해 확대.
+const W = 960;
+const H = 540;
 const GROUND = 440;
 const FONT = '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
+
+// ---------- 화면(뷰포트) ----------
+const view = { dpr: 1, scale: 1, ox: 0, oy: 0 };
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const cw = window.innerWidth, ch = window.innerHeight;
+  canvas.width = Math.round(cw * dpr);
+  canvas.height = Math.round(ch * dpr);
+  view.dpr = dpr;
+  view.scale = Math.min(cw / W, ch / H);
+  view.ox = (cw - W * view.scale) / 2;
+  view.oy = (ch - H * view.scale) / 2;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// 게임 좌표 기준으로 실제 화면에 보이는 영역 (가로/세로 여백 포함)
+function visibleRect() {
+  return {
+    x: -view.ox / view.scale,
+    y: -view.oy / view.scale,
+    w: W + 2 * view.ox / view.scale,
+    h: H + 2 * view.oy / view.scale,
+  };
+}
+
+function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  } catch (e) { /* 지원 안 하는 환경 무시 */ }
+}
 
 // ---------- 이미지 (VARCO 이미지가 있으면 사용, 없으면 도형으로 대체) ----------
 // 모든 캐릭터 이미지는 "오른쪽을 바라보는" 방향으로 만들면 됨. 상대는 자동 좌우반전.
@@ -31,6 +64,7 @@ const RULES = {
   maxBalance: 100,
   whiffPenalty: 6,        // 밀었는데 상대가 피하면 내 균형 감소
   whiffStagger: 0.2,      // 헛밀었을 때 잠깐 휘청
+  whiffMindPenalty: 10,   // 밀었는데 상대가 피하면 내 집중력 감소
   focusVulnMult: 2.0,     // 정신집중 중 밀리면 피해 배율
   dodgeWindow: 0.3,       // 피하기 판정 시간
   dodgeCooldown: 0.8,
@@ -46,32 +80,53 @@ const RULES = {
   focusBuffMinTime: 0.6,  // [집중 각성] 발동에 필요한 최소 집중 시간
   focusBuffDuration: 3,
   focusBuffMult: 1.35,
-  introTime: 1.4,
+  introTime: 2.2,
+  introZoom: 2.4,         // 시작 시 얼굴 클로즈업 배율
+  introHold: 0.35,        // 인트로 중 줌 유지 비율 (이후 줌아웃)
+  hitStop: 0.07,          // 피격 시 잠깐 멈춤 (타격감)
+  focusHitShake: 1.5,     // 정신집중 중 피격 시 흔들림 배율 (화면/캐릭터)
+  clashWindow: 0.3,       // 서로의 밀치기가 이 시간 차이 안에 맞으면 '맞부딪힘'
+  clashMind: 20,          // 맞부딪힘 시 양쪽 집중력 회복량
+  superFocusBonus: 25,    // [초집중!] 추가 집중력 최대량 (맞부딪힘으로만 채워짐)
+  superFocusAtkMult: 1.6, // [초집중!] 집중력이 꽉 차 있을 때 공격력 배율
+  sleepwalkSpdBonus: 0.8, // [몽유병] 힘듦 동안 공격속도 증가량 (1개당 +80%, 중복 획득 시 누적)
+  crisisMisses: 3,        // [위기의식] 발동에 필요한 연속 빗나감 횟수 (상대가 피함)
+  crisisAtkMult: 1.5,     // [위기의식] 발동 중 공격력 배율 (적중하면 해제)
+  exhaustRecover: 0.5,    // [힘듦] 해제에 필요한 집중력 비율 (총량의 50%)
+  dodgeCounterTime: 1.0,  // 회피 성공 후 이 시간 안에 밀치기 시작하면 반격
+  fastCounterTime: 0.5,   // [반격의 달인] 회피 후 이 시간 안에 반격하면
+  fastCounterMult: 1.4,   //   피해 배율
   roundEndTime: 1.6,
 };
+
+const HIT_ANIM_TIME = 0.35;  // 피격 모션(캐릭터 흔들림/밀려남) 시간
 
 // 플레이어 기본 스탯
 const PLAYER_BASE = {
   atk: 12,          // 공격력 (밀치기 피해)
   atkSpeed: 1.0,    // 공격속도 (쿨타임 = 1 / atkSpeed 초)
-  decay: 1.5,       // 균형 자연 감소 (초당)
+  decay: 3.0,       // [힘듦] 상태일 때 균형 감소 (초당). 평소에는 균형이 줄지 않음
   hitTaken: 1.0,    // 밀렸을 때 받는 피해 배율
   focusRegen: 18,   // 정신집중 회복량 (초당)
   windup: 0.28,     // 밀치기 준비 동작 시간
-  counterDmg: 0,    // 회피 성공 시 상대 추가 피해
+  counterMult: 1.2, // 회피 성공 후 1초 안에 밀치기 시 피해 배율 (반격)
+  fastCounter: false, // 반격의 달인 보유 여부 (0.5초 안 반격 시 1.4배)
   focusBuff: false, // 집중 각성 보유 여부
+  mindBonus: 0,     // 추가 집중력 최대량 (초집중!)
+  sleepwalk: 0,     // 몽유병 보유 개수 (힘듦 동안 공격속도 대폭 증가, 중복 가능)
+  crisis: false,    // 위기의식: 밀치기 3번 빗나가면 다음 적중까지 공격력 증가
 };
 
 // ---------- 스테이지(상대) ----------
 // dodge: 플레이어 밀치기를 피할 확률 / aggro: 공격 성향 / think: 판단 간격(초)
 const STAGES = [
-  { name: '동네 꼬마',   color: '#7fb069', atk: 8,  atkSpeed: 0.7,  decay: 1.2, hitTaken: 1.15, focusRegen: 12, windup: 0.6,  dodge: 0.10, aggro: 0.45, think: [0.6, 1.1] },
-  { name: '체육부장',    color: '#e0a458', atk: 10, atkSpeed: 0.8,  decay: 1.3, hitTaken: 1.1,  focusRegen: 14, windup: 0.55, dodge: 0.18, aggro: 0.55, think: [0.5, 1.0] },
-  { name: '씨름 유망주', color: '#c8553d', atk: 13, atkSpeed: 0.8,  decay: 1.3, hitTaken: 0.95, focusRegen: 15, windup: 0.52, dodge: 0.22, aggro: 0.6,  think: [0.45, 0.9] },
-  { name: '태권도 사범', color: '#5c80bc', atk: 12, atkSpeed: 1.05, decay: 1.4, hitTaken: 1.0,  focusRegen: 16, windup: 0.46, dodge: 0.32, aggro: 0.65, think: [0.4, 0.8] },
-  { name: '스모 연습생', color: '#9b5de5', atk: 18, atkSpeed: 0.7,  decay: 1.4, hitTaken: 0.8,  focusRegen: 16, windup: 0.5,  dodge: 0.2,  aggro: 0.7,  think: [0.4, 0.8] },
-  { name: '무술 고수',   color: '#2a9d8f', atk: 15, atkSpeed: 1.15, decay: 1.5, hitTaken: 0.9,  focusRegen: 18, windup: 0.42, dodge: 0.42, aggro: 0.7,  think: [0.35, 0.7] },
-  { name: '손바닥의 신', color: '#e63946', atk: 18, atkSpeed: 1.25, decay: 1.5, hitTaken: 0.85, focusRegen: 20, windup: 0.38, dodge: 0.5,  aggro: 0.8,  think: [0.3, 0.6] },
+  { name: '동네 꼬마',   color: '#7fb069', atk: 8,  atkSpeed: 0.7,  decay: 2.4, hitTaken: 1.15, focusRegen: 12, windup: 0.6,  dodge: 0.10, aggro: 0.45, think: [0.6, 1.1] },
+  { name: '체육부장',    color: '#e0a458', atk: 10, atkSpeed: 0.8,  decay: 2.6, hitTaken: 1.1,  focusRegen: 14, windup: 0.55, dodge: 0.18, aggro: 0.55, think: [0.5, 1.0] },
+  { name: '씨름 유망주', color: '#c8553d', atk: 13, atkSpeed: 0.8,  decay: 2.6, hitTaken: 0.95, focusRegen: 15, windup: 0.52, dodge: 0.22, aggro: 0.6,  think: [0.45, 0.9] },
+  { name: '태권도 사범', color: '#5c80bc', atk: 12, atkSpeed: 1.05, decay: 2.8, hitTaken: 1.0,  focusRegen: 16, windup: 0.46, dodge: 0.32, aggro: 0.65, think: [0.4, 0.8] },
+  { name: '스모 연습생', color: '#9b5de5', atk: 18, atkSpeed: 0.7,  decay: 2.8, hitTaken: 0.8,  focusRegen: 16, windup: 0.5,  dodge: 0.2,  aggro: 0.7,  think: [0.4, 0.8] },
+  { name: '무술 고수',   color: '#2a9d8f', atk: 15, atkSpeed: 1.15, decay: 3.0, hitTaken: 0.9,  focusRegen: 18, windup: 0.42, dodge: 0.42, aggro: 0.7,  think: [0.35, 0.7] },
+  { name: '손바닥의 신', color: '#e63946', atk: 18, atkSpeed: 1.25, decay: 3.0, hitTaken: 0.85, focusRegen: 20, windup: 0.38, dodge: 0.5,  aggro: 0.8,  think: [0.3, 0.6] },
 ];
 
 // ---------- 증강 ----------
@@ -79,12 +134,15 @@ const STAGES = [
 const AUGMENTS = [
   { id: 'atk',     name: '근력 단련',   desc: '공격력 +25%',                        apply: s => { s.atk *= 1.25; } },
   { id: 'spd',     name: '빠른 손',     desc: '공격속도 +20%',                      apply: s => { s.atkSpeed *= 1.2; } },
-  { id: 'decay',   name: '강인한 하체', desc: '균형 자연 감소 -30%',                apply: s => { s.decay *= 0.7; } },
+  { id: 'decay',   name: '강인한 하체', desc: '힘듦 상태 균형 감소 -30%',          apply: s => { s.decay *= 0.7; } },
   { id: 'guard',   name: '단단한 중심', desc: '밀렸을 때 균형 감소 -15%',           apply: s => { s.hitTaken *= 0.85; } },
-  { id: 'counter', name: '반격의 달인', desc: '회피 성공 시 상대 균형 10 추가 감소', apply: s => { s.counterDmg += 10; } },
+  { id: 'counter', name: '반격의 달인', desc: '회피 성공 후 0.5초 안에 반격 시 피해 1.4배', unique: true, apply: s => { s.fastCounter = true; } },
   { id: 'heavy',   name: '묵직한 일격', desc: '공격속도 -45%, 공격력 +80%', unique: true, apply: s => { s.atkSpeed *= 0.55; s.atk *= 1.8; } },
   { id: 'rapid',   name: '연타의 달인', desc: '공격속도 +80%, 공격력 -40%', unique: true, apply: s => { s.atkSpeed *= 1.8; s.atk *= 0.6; } },
   { id: 'zen',     name: '집중 각성',   desc: '정신집중 0.6초 이상 후 3초간 공격력·공격속도 +35%', unique: true, apply: s => { s.focusBuff = true; } },
+  { id: 'superfocus', name: '초집중!', desc: '집중력 최대량 +25 (추가분은 맞부딪힘으로만 회복) 집중력이 꽉 차면 공격력 +60%', unique: true, apply: s => { s.mindBonus += RULES.superFocusBonus; } },
+  { id: 'sleepwalk', name: '몽유병', desc: '힘듦(급성피로) 상태인 동안 공격속도 +80% (중복 획득 시 누적)', apply: s => { s.sleepwalk += 1; } },
+  { id: 'crisis', name: '위기의식', desc: '밀치기가 연속 3번 빗나가면 다음 적중까지 공격력 +50%', unique: true, apply: s => { s.crisis = true; } },
 ];
 
 // ---------- 게임 상태 ----------
@@ -103,6 +161,8 @@ const game = {
   choiceIdx: 1,
   floats: [],
   shake: 0,
+  hitStop: 0,
+  flash: 0,
   time: 0,
 };
 
@@ -121,20 +181,50 @@ function createFighter(stats, isPlayer, name, color, x, dir) {
     focusing: false, focusTime: 0,
     mind: RULES.mindStart,
     buffTimer: 0,
-    pushAnim: 0, hitAnim: 0,
+    pushAnim: 0, hitAnim: 0, hitDur: HIT_ANIM_TIME, hitScale: 1,
+    exhausted: false,  // [힘듦] 디버프
+    missStreak: 0, crisisActive: false, // [위기의식] 연속 빗나감 수 / 발동 여부
+    counterTimer: 0, counterReady: 0,   // counterReady: 이번 밀치기에 적용될 반격 배율 (0이면 없음)
     down: false,
   };
 }
 
-function effAtk(f) { return f.stats.atk * (f.buffTimer > 0 ? RULES.focusBuffMult : 1); }
-function effSpd(f) { return f.stats.atkSpeed * (f.buffTimer > 0 ? RULES.focusBuffMult : 1); }
+// 집중력 최대량 (기본 + 초집중! 추가분)
+function mindCap(f) { return RULES.mindMax + (f.stats.mindBonus || 0); }
+// [초집중!] 추가분까지 집중력이 꽉 찬 상태
+function isSuperFocus(f) { return f.stats.mindBonus > 0 && f.mind >= mindCap(f) - 0.01; }
+function effAtk(f) {
+  return f.stats.atk
+    * (f.buffTimer > 0 ? RULES.focusBuffMult : 1)
+    * (isSuperFocus(f) ? RULES.superFocusAtkMult : 1)
+    * (f.crisisActive ? RULES.crisisAtkMult : 1);
+}
+// [몽유병] 힘듦 상태 동안 공격속도 증가 중인지
+function isSleepwalking(f) { return f.stats.sleepwalk > 0 && f.exhausted; }
+function sleepwalkMult(f) { return 1 + RULES.sleepwalkSpdBonus * f.stats.sleepwalk; }
+function effSpd(f) {
+  return f.stats.atkSpeed
+    * (f.buffTimer > 0 ? RULES.focusBuffMult : 1)
+    * (isSleepwalking(f) ? sleepwalkMult(f) : 1);
+}
 function canAct(f) { return !f.down && f.windup <= 0 && f.stagger <= 0 && f.dodgeTimer <= 0; }
+
+// 지금 밀치기를 시작하면 적용될 반격 배율 (반격 기회가 없으면 0)
+function counterMultNow(f) {
+  if (f.counterTimer <= 0) return 0;
+  const elapsed = RULES.dodgeCounterTime - f.counterTimer;
+  if (f.stats.fastCounter && elapsed <= RULES.fastCounterTime) return RULES.fastCounterMult;
+  return f.stats.counterMult;
+}
 
 function startAttack(att, def) {
   if (!canAct(att) || att.cooldown > 0) return false;
   endFocus(att, true);
   att.windup = att.stats.windup;
   att.cooldown = Math.max(att.stats.windup + 0.1, 1 / effSpd(att));
+  // 회피 성공 후 제한 시간 안에 시작한 밀치기 → 반격 (피해 증가)
+  att.counterReady = counterMultNow(att);
+  att.counterTimer = 0;
   if (att.isPlayer) aiOnPlayerAttack();
   return true;
 }
@@ -166,31 +256,82 @@ function endFocus(f, allowBuff) {
 
 function resolveAttack(att, def) {
   att.pushAnim = RULES.pushAnimTime;
+  const counterMult = att.counterReady;
+  const isCounter = counterMult > 0;
+  att.counterReady = 0;
   if (def.down) return;
 
-  if (def.dodgeTimer > 0) {
+  if (def.windup > 0 && def.windup <= RULES.clashWindow) {
+    // 맞부딪힘: 서로의 밀치기가 거의 동시에 맞음 → 피해 없이 양쪽 집중력 회복
+    def.windup = 0;
+    def.counterReady = 0;
+    def.pushAnim = RULES.pushAnimTime;
+    for (const f of [att, def]) {
+      f.mind = Math.min(mindCap(f), f.mind + RULES.clashMind); // 추가분까지 채울 수 있는 유일한 방법
+      addFloat(f, `집중력 +${RULES.clashMind}`, '#8ecae6');
+      if (isSuperFocus(f)) addFloat(f, '초집중!', '#ff9f1c');
+    }
+    addFloat(null, '맞부딪힘!', '#bde0fe');
+    game.shake = Math.max(game.shake, 10);
+    game.hitStop = RULES.hitStop;
+  } else if (def.dodgeTimer > 0) {
     // 회피 성공 → 공격자가 헛힘
     att.balance -= RULES.whiffPenalty;
     att.stagger = RULES.whiffStagger;
     addFloat(def, '회피!', '#8ecae6');
-    addFloat(att, `-${RULES.whiffPenalty}`, '#ff8c8c', 30);
-    if (def.stats.counterDmg > 0) {
-      att.balance -= def.stats.counterDmg;
-      addFloat(att, `반격 -${def.stats.counterDmg}`, '#ffb703', 60);
+    addFloat(att, `-${RULES.whiffPenalty}`, '#ff8c8c');
+    att.mind = Math.max(0, att.mind - RULES.whiffMindPenalty);
+    addFloat(att, `집중력 -${RULES.whiffMindPenalty}`, '#6c9bd2');
+    att.hitAnim = 0.15;       // 헛힘에 살짝 휘청
+    att.hitDur = HIT_ANIM_TIME;
+    att.hitScale = 1;
+    game.shake = Math.max(game.shake, 5);
+    def.counterTimer = RULES.dodgeCounterTime; // 반격 기회
+    // [위기의식] 연속 빗나감 누적 → 기준 횟수가 되면 발동
+    if (att.stats.crisis && !att.crisisActive) {
+      att.missStreak++;
+      if (att.missStreak >= RULES.crisisMisses) {
+        att.crisisActive = true;
+        addFloat(att, '위기의식!', '#ff6b6b');
+      }
     }
   } else {
     // 밀치기 적중
     const wasFocusing = def.focusing;
     let dmg = effAtk(att) * def.stats.hitTaken;
     if (wasFocusing) dmg *= RULES.focusVulnMult;
+    if (isCounter) dmg *= counterMult;
     def.balance -= dmg;
+    // [위기의식] 적중하면 해제, 빗나감 횟수 초기화 (발동 중이었다면 이번 피해에 이미 반영됨)
+    att.missStreak = 0;
+    att.crisisActive = false;
     def.windup = 0;          // 준비 중이던 밀치기 취소
+    def.counterReady = 0;
     endFocus(def, false);    // 집중 끊김 (각성 없음)
     def.stagger = RULES.staggerTime;
-    def.hitAnim = 0.25;
-    addFloat(def, `-${Math.round(dmg)}`, '#ff5c5c');
-    if (wasFocusing) addFloat(def, '집중 중 피격!', '#ff5c5c', 30);
-    game.shake = Math.min(14, 4 + dmg * 0.4);
+    // 집중 중 피격은 더 오래, 더 크게 흔들림
+    def.hitScale = wasFocusing ? 1.8 : 1;
+    def.hitDur = HIT_ANIM_TIME * (wasFocusing ? 1.4 : 1);
+    def.hitAnim = def.hitDur;
+    addFloat(def, `-${Math.round(dmg)}`, isCounter ? '#ffb703' : '#ff5c5c');
+    if (isCounter) addFloat(def, `반격 x${counterMult.toFixed(1)}!`, '#ffb703');
+    if (wasFocusing) addFloat(def, '집중 중 피격!', '#ff5c5c');
+    // 타격감: 화면 흔들림 + 히트스톱 + 플래시 (피해가 클수록 강하게)
+    const shakeMult = wasFocusing ? RULES.focusHitShake : 1;
+    game.shake = Math.min(26 * shakeMult, (9 + dmg * 0.7) * shakeMult);
+    game.hitStop = RULES.hitStop * (wasFocusing ? 1.8 : 1);
+    game.flash = (def.isPlayer ? 0.18 : 0.1) * (wasFocusing ? 1.5 : 1);
+  }
+}
+
+// [힘듦] 집중력을 다 쓰면 걸림 → 균형이 계속 깎임. 집중력이 50% 회복되면 해제
+function updateExhaust(f) {
+  if (!f.exhausted && f.mind <= 0) {
+    f.exhausted = true;
+    addFloat(f, '힘듦!', '#c77dff');
+  } else if (f.exhausted && f.mind >= RULES.mindMax * RULES.exhaustRecover) {
+    f.exhausted = false;
+    addFloat(f, '회복!', '#8ecae6');
   }
 }
 
@@ -203,9 +344,10 @@ function updateFighter(f, opp, dt) {
   f.buffTimer = Math.max(0, f.buffTimer - dt);
   f.pushAnim = Math.max(0, f.pushAnim - dt);
   f.hitAnim = Math.max(0, f.hitAnim - dt);
+  f.counterTimer = Math.max(0, f.counterTimer - dt);
 
-  // 균형 자연 감소
-  f.balance -= f.stats.decay * dt;
+  // 회피당해 집중력이 0이 된 경우 등: 자연 회복 전에 먼저 힘듦 판정
+  updateExhaust(f);
 
   // 정신집중: 집중력을 소모해 균형 회복, 집중력이 바닥나면 자동 종료
   if (f.focusing) {
@@ -217,8 +359,12 @@ function updateFighter(f, opp, dt) {
       endFocus(f, true);
     }
   } else {
-    f.mind = Math.min(RULES.mindMax, f.mind + RULES.mindRecover * dt);
+    // 자연 회복은 기본 최대량까지만 (초집중! 추가분은 맞부딪힘으로만 회복)
+    if (f.mind < RULES.mindMax) f.mind = Math.min(RULES.mindMax, f.mind + RULES.mindRecover * dt);
   }
+
+  updateExhaust(f);
+  if (f.exhausted) f.balance -= f.stats.decay * dt; // 평소에는 균형이 저절로 줄지 않음
 
   // 밀치기 준비 → 판정
   if (f.windup > 0) {
@@ -293,7 +439,7 @@ function startStage() {
   game.player = createFighter(game.playerStats, true, '나', '#f4f1de', 400, 1);
   game.enemy = createFighter({
     atk: cfg.atk, atkSpeed: cfg.atkSpeed, decay: cfg.decay, hitTaken: cfg.hitTaken,
-    focusRegen: cfg.focusRegen, windup: cfg.windup, counterDmg: 0, focusBuff: false,
+    focusRegen: cfg.focusRegen, windup: cfg.windup, counterMult: 1.2, fastCounter: false, focusBuff: false, mindBonus: 0, sleepwalk: 0, crisis: false,
   }, false, cfg.name, cfg.color, 560, -1);
   game.ai = createAI(cfg);
   game.scene = 'fight';
@@ -375,10 +521,14 @@ window.addEventListener('keydown', ev => {
   if ([' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(ev.key)) ev.preventDefault();
   if (ev.key === ' ') keys.space = true;
   if (ev.repeat) return;
+  if (ev.key === 'f' || ev.key === 'F') { toggleFullscreen(); return; }
 
   switch (game.scene) {
     case 'title':
-      if (ev.key === ' ') startRun();
+      if (ev.key === ' ') {
+        if (!document.fullscreenElement) toggleFullscreen();
+        startRun();
+      }
       break;
     case 'fight':
       if (game.phase !== 'play') break;
@@ -405,14 +555,54 @@ window.addEventListener('keyup', ev => {
 window.addEventListener('blur', () => { keys.space = false; });
 
 // ---------- 연출 ----------
-function addFloat(f, text, color, yOffset = 0) {
-  game.floats.push({ text, color, x: f.x + rand(-15, 15), y: GROUND - 220 - yOffset, life: 1 });
+// 떠오르는 글자: 같은 대상의 글자끼리 겹치지 않도록 빈 줄(slot)에 쌓아 올림
+// f가 null이면 두 캐릭터 사이 위쪽(맞부딪힘 등 공용 메시지)
+const FLOAT_BASE_Y = GROUND - 250;   // 상대 '!' 예고 표시보다 위
+const FLOAT_LINE = 24;
+const FLOAT_MAX_LINES = 3;           // 대상별 최대 줄 수 (넘치면 가장 오래된 글자 제거 → HUD 침범 방지)
+const FLOAT_LIFE = 0.9;
+function addFloat(f, text, color) {
+  const owner = f ? (f.isPlayer ? 'player' : 'enemy') : 'mid';
+  const x = f ? f.x + (f.isPlayer ? -25 : 25) : W / 2;      // 좌우로 벌려서 서로 안 겹치게
+  const baseY = f ? FLOAT_BASE_Y : GROUND - 90;              // 공용 메시지는 두 캐릭터 사이 아래쪽
+  const mine = game.floats.filter(fl => fl.owner === owner);
+  let used = new Set(mine.map(fl => fl.slot));
+  if (used.size >= FLOAT_MAX_LINES) {
+    // 줄이 꽉 찼으면 가장 오래된 글자를 지우고 그 줄을 재사용
+    const oldest = mine.reduce((a, b) => (a.life < b.life ? a : b));
+    game.floats = game.floats.filter(fl => fl !== oldest);
+    used = new Set(game.floats.filter(fl => fl.owner === owner).map(fl => fl.slot));
+  }
+  let slot = 0;
+  while (used.has(slot)) slot++;
+  game.floats.push({ text, color, owner, slot, x, y: baseY - slot * FLOAT_LINE, life: FLOAT_LIFE });
 }
 
 function updateFloats(dt) {
-  for (const fl of game.floats) { fl.life -= dt; fl.y -= 40 * dt; }
+  for (const fl of game.floats) { fl.life -= dt; fl.y -= 22 * dt; }
   game.floats = game.floats.filter(fl => fl.life > 0);
-  game.shake = Math.max(0, game.shake - 40 * dt);
+  game.shake = Math.max(0, game.shake - 60 * dt);
+  game.flash = Math.max(0, game.flash - dt);
+}
+
+// ---------- 카메라 ----------
+// 스테이지 시작 시 두 캐릭터 얼굴 사이를 확대했다가 부드럽게 줌아웃
+function cameraState() {
+  const center = { x: W / 2, y: H / 2 };
+  if (game.scene !== 'fight' || game.phase !== 'intro') return { zoom: 1, x: center.x, y: center.y };
+  const p = game.player, e = game.enemy;
+  const face = { x: (p.x + e.x) / 2, y: GROUND - 160 };
+  const t = 1 - game.timer / RULES.introTime;   // 0 → 1
+  let k = 0;                                     // 0: 클로즈업, 1: 전체 화면
+  if (t > RULES.introHold) {
+    const u = Math.min(1, (t - RULES.introHold) / (1 - RULES.introHold));
+    k = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2; // easeInOutCubic
+  }
+  return {
+    zoom: RULES.introZoom + (1 - RULES.introZoom) * k,
+    x: face.x + (center.x - face.x) * k,
+    y: face.y + (center.y - face.y) * k,
+  };
 }
 
 // ---------- 그리기 ----------
@@ -440,23 +630,28 @@ function wrapText(str, x, y, maxW, lineH, size, color) {
 }
 
 function drawBackground() {
+  // 화면 여백 + 흔들림까지 덮도록 여유 있게 그림
+  const r = visibleRect(), pad = 40;
+  const x0 = r.x - pad, y0 = r.y - pad, w = r.w + pad * 2, h = r.h + pad * 2;
   if (images.background) {
     const img = images.background;
-    const s = Math.max(W / img.width, H / img.height);
-    ctx.drawImage(img, (W - img.width * s) / 2, (H - img.height * s) / 2, img.width * s, img.height * s);
+    const s = Math.max(w / img.width, h / img.height);
+    ctx.drawImage(img, x0 + (w - img.width * s) / 2, y0 + (h - img.height * s) / 2, img.width * s, img.height * s);
     return;
   }
   const g = ctx.createLinearGradient(0, 0, 0, H);
   g.addColorStop(0, '#2b2d42');
   g.addColorStop(1, '#3d405b');
+  ctx.fillStyle = '#2b2d42';
+  ctx.fillRect(x0, y0, w, h);
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(x0, 0, w, GROUND);
   ctx.fillStyle = '#6b4f3a';
-  ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.fillRect(x0, GROUND, w, y0 + h - GROUND);
   ctx.fillStyle = '#7d5c43';
-  for (let x = 0; x < W; x += 80) ctx.fillRect(x, GROUND, 2, H - GROUND);
+  for (let x = Math.floor(x0 / 80) * 80; x < x0 + w; x += 80) ctx.fillRect(x, GROUND, 2, y0 + h - GROUND);
   ctx.fillStyle = '#a07855';
-  ctx.fillRect(0, GROUND, W, 4);
+  ctx.fillRect(x0, GROUND, w, 4);
 }
 
 function poseOf(f) {
@@ -476,9 +671,9 @@ function line(x1, y1, x2, y2) {
   ctx.stroke();
 }
 
-function drawStickman(f, lean, arm) {
+function drawStickman(f, lean, arm, color) {
   ctx.lineCap = 'round';
-  ctx.strokeStyle = f.color;
+  ctx.strokeStyle = color;
   ctx.lineWidth = 11;
   const hipX = lean * 0.35, hipY = -75;
   const shX = lean, shY = -140;
@@ -499,7 +694,7 @@ function drawStickman(f, lean, arm) {
   ctx.fillRect(handX - 3, handY - 14, 10, 26);
 
   // 머리
-  ctx.fillStyle = f.color;
+  ctx.fillStyle = color;
   ctx.beginPath();
   ctx.arc(shX, -165, 22, 0, Math.PI * 2);
   ctx.fill();
@@ -514,27 +709,38 @@ function drawFighter(f) {
   const prefix = f.isPlayer ? 'player' : 'enemy';
   const img = images[`${prefix}_${pose}`] || images[`${prefix}_idle`];
 
-  let lean = 0, arm = 0.45, shakeX = 0;
+  let lean = 0, arm = 0.45, shakeX = 0, shakeY = 0, knock = 0, hitTilt = 0;
   switch (pose) {
     case 'windup': lean = -6; arm = 0.1; break;
     case 'push': lean = 16; arm = 1; break;
     case 'dodge': lean = -24; arm = 0.25; break;
-    case 'hit': lean = -14; shakeX = (Math.random() - 0.5) * 6; break;
+    case 'hit': {
+      // 피격: 크게 떨리면서 뒤로 밀려났다가 돌아옴
+      const k = f.hitAnim / f.hitDur;               // 1 → 0
+      const sc = f.hitScale;                        // 집중 중 피격이면 더 크게
+      lean = -14 - 18 * k * sc;
+      shakeX = (Math.random() - 0.5) * 22 * k * sc;
+      shakeY = (Math.random() - 0.5) * 8 * k * sc;
+      knock = 26 * sc * Math.sin(k * Math.PI * 0.5); // 뒤로 밀린 거리
+      hitTilt = -0.18 * k * sc;
+      break;
+    }
     case 'focus': arm = 0.2; break;
   }
+  const flashWhite = f.hitAnim > f.hitDur - 0.08 && !f.down;
   const ratio = f.balance / RULES.maxBalance;
   const wobble = f.down ? 0 : Math.sin(game.time * 7 + (f.isPlayer ? 0 : 1.7)) * (1 - ratio) * 0.14;
 
   // 그림자
   ctx.fillStyle = 'rgba(0,0,0,0.3)';
   ctx.beginPath();
-  ctx.ellipse(f.x, GROUND + 4, 45, 9, 0, 0, Math.PI * 2);
+  ctx.ellipse(f.x - f.dir * knock, GROUND + 4, 45, 9, 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.save();
-  ctx.translate(f.x + shakeX, GROUND);
+  ctx.translate(f.x + shakeX - f.dir * knock, GROUND + shakeY);
   ctx.scale(f.dir, 1);
-  ctx.rotate(f.down ? -1.35 : wobble);
+  ctx.rotate(f.down ? -1.35 : wobble + hitTilt);
 
   // 정신집중 오라
   if (f.focusing) {
@@ -543,6 +749,15 @@ function drawFighter(f) {
     ctx.beginPath();
     ctx.ellipse(0, -100, 70, 120, 0, 0, Math.PI * 2);
     ctx.fill();
+  }
+  // 초집중! 오라 (집중력 꽉 참 → 공격력 증가 중)
+  if (isSuperFocus(f) && !f.down) {
+    const pulse = 0.6 + Math.sin(game.time * 8) * 0.25;
+    ctx.strokeStyle = `rgba(255, 159, 28, ${pulse})`;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(0, -100, 68, 120, 0, 0, Math.PI * 2);
+    ctx.stroke();
   }
   // 각성 오라
   if (f.buffTimer > 0) {
@@ -557,13 +772,66 @@ function drawFighter(f) {
     const h = 230, w = img.width * h / img.height;
     ctx.drawImage(img, -w / 2 + lean, -h, w, h);
   } else {
-    drawStickman(f, lean, arm);
+    drawStickman(f, lean, arm, flashWhite ? '#ffffff' : f.color);
   }
   ctx.restore();
 
   // 상대 밀치기 예고 표시
   if (!f.isPlayer && f.windup > 0) {
-    text('!', f.x, GROUND - 225, 44, '#ff4d4d');
+    text('!', f.x, GROUND - 213, 40, '#ff4d4d');   // 머리 바로 위 (떠오르는 글자 줄보다 아래)
+  }
+  // 힘듦 표시 (땀방울만, 글자는 HUD 상태 칩에 표시)
+  if (f.exhausted && !f.down) {
+    ctx.fillStyle = isSleepwalking(f) ? 'rgba(199, 125, 255, 0.9)' : 'rgba(142, 202, 230, 0.9)';
+    for (let i = 0; i < 2; i++) {
+      const t = (game.time * 1.2 + i * 0.5) % 1;
+      ctx.beginPath();
+      ctx.arc(f.x + (i ? 26 : -24), GROUND - 200 + t * 30, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+// ---------- 적용 중인 버프/디버프 (HUD 상태 칩) ----------
+function activeStatuses(f) {
+  const list = [];
+  if (f.buffTimer > 0) list.push({ label: `각성 공·속 x${RULES.focusBuffMult}`, color: '#ffd166', ratio: f.buffTimer / RULES.focusBuffDuration });
+  if (isSuperFocus(f)) list.push({ label: `초집중 공격력 x${RULES.superFocusAtkMult}`, color: '#ff9f1c' });
+  if (f.counterTimer > 0) {
+    const m = counterMultNow(f);
+    list.push({ label: `반격 기회 x${m.toFixed(1)}`, color: m > f.stats.counterMult ? '#ff7b00' : '#ffb703', ratio: f.counterTimer / RULES.dodgeCounterTime });
+  }
+  if (f.crisisActive) list.push({ label: `위기의식 공격력 x${RULES.crisisAtkMult}`, color: '#ff6b6b' });
+  else if (f.stats.crisis && f.missStreak > 0) list.push({ label: `위기의식 ${f.missStreak}/${RULES.crisisMisses}`, color: '#ff9e9e', ratio: f.missStreak / RULES.crisisMisses });
+  if (isSleepwalking(f)) list.push({ label: `몽유병 공속 x${sleepwalkMult(f).toFixed(1)}`, color: '#c77dff' });
+  // 디버프 (빨간 테두리)
+  if (f.exhausted) list.push({ label: `힘듦 균형 -${f.stats.decay.toFixed(1)}/s`, color: '#e0aaff', debuff: true,
+    ratio: Math.min(1, f.mind / (RULES.mindMax * RULES.exhaustRecover)) });
+  if (f.focusing) list.push({ label: `집중 중 피격 x${RULES.focusVulnMult}`, color: '#8ecae6', debuff: true });
+  return list;
+}
+
+// 칩을 한 줄로 그림. fromRight면 x에서 왼쪽으로 쌓음. ratio가 있으면 아래에 남은 시간 바
+function drawStatusChips(f, x, y, fromRight) {
+  const pad = 6, h = 18, gap = 5;
+  ctx.font = `bold 12px ${FONT}`;
+  const maxW = 400;                 // 화면 가운데를 넘지 않게, 넘치면 다음 줄로
+  let cx = x;
+  for (const s of activeStatuses(f)) {
+    const w = ctx.measureText(s.label).width + pad * 2;
+    if (Math.abs((fromRight ? cx - w : cx + w) - x) > maxW && cx !== x) { cx = x; y += h + 4; }
+    const left = fromRight ? cx - w : cx;
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(left, y, w, h);
+    ctx.strokeStyle = s.debuff ? '#ef476f' : s.color;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(left + 0.5, y + 0.5, w - 1, h - 1);
+    if (s.ratio !== undefined) {
+      ctx.fillStyle = s.color;
+      ctx.fillRect(left + 2, y + h - 3, (w - 4) * Math.max(0, Math.min(1, s.ratio)), 2);
+    }
+    text(s.label, left + w / 2, y + h / 2, 12, s.color);
+    cx = fromRight ? left - gap : left + w + gap;
   }
 }
 
@@ -594,30 +862,68 @@ function drawCooldowns(f) {
   }
 }
 
+// 집중력 게이지: 기본분(하늘색 등) + 초집중! 추가분(주황색). 반환값은 게이지 전체 너비
+function drawMindBar(f, x, fromRight, baseColor) {
+  const PX = 2.2;                                   // 집중력 1당 픽셀
+  const baseW = RULES.mindMax * PX, bonusW = (f.stats.mindBonus || 0) * PX, w = baseW + bonusW;
+  const left = fromRight ? x - w : x, y = 76, h = 8;
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(left - 2, y - 2, w + 4, h + 4);
+  ctx.fillStyle = '#444';
+  ctx.fillRect(left, y, baseW, h);
+  if (bonusW) {
+    ctx.fillStyle = '#4a3620';                      // 추가분 빈 칸은 갈색 톤
+    ctx.fillRect(fromRight ? left : left + baseW, y, bonusW, h);
+  }
+  // 채워진 양 (기본분 → 추가분 순서로 채움)
+  const baseFill = Math.min(f.mind, RULES.mindMax) * PX;
+  const bonusFill = Math.max(0, f.mind - RULES.mindMax) * PX;
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(fromRight ? x - baseFill : x, y, baseFill, h);
+  if (bonusFill > 0) {
+    const full = isSuperFocus(f);
+    ctx.fillStyle = full ? (Math.sin(game.time * 12) > 0 ? '#ffbf69' : '#ff9f1c') : '#ff9f1c';
+    ctx.fillRect(fromRight ? x - baseW - bonusFill : x + baseW, y, bonusFill, h);
+  }
+  ctx.fillStyle = '#fff';
+  if (bonusW) ctx.fillRect(fromRight ? x - baseW - 1 : x + baseW - 1, y - 2, 2, h + 4); // 기본/추가 경계
+  if (f.exhausted) {                                // 힘듦 해제 지점(50%)
+    const mx = RULES.mindMax * RULES.exhaustRecover * PX;
+    ctx.fillRect(fromRight ? x - mx - 1 : x + mx - 1, y - 3, 2, h + 6);
+  }
+  return w;
+}
+
 function drawHUD() {
   const p = game.player, e = game.enemy;
   const pr = p.balance / RULES.maxBalance, er = e.balance / RULES.maxBalance;
   drawBar(30, 46, 370, 24, pr, balanceColor(pr), false);
   drawBar(560, 46, 370, 24, er, balanceColor(er), true);
-  // 집중력 게이지 (정신집중을 시작할 수 없으면 회색)
-  const mindColor = f => (!f.focusing && f.mind < RULES.mindMinStart) ? '#6c757d' : '#8ecae6';
-  const mw = RULES.mindMax * 2.2; // 총량이 작으면 게이지도 짧게
-  drawBar(30, 76, mw, 8, p.mind / RULES.mindMax, mindColor(p), false);
-  drawBar(930 - mw, 76, mw, 8, e.mind / RULES.mindMax, mindColor(e), true);
-  text('집중력', 38 + mw, 80, 12, '#8ecae6', 'left', 'normal');
-  text('집중력', 922 - mw, 80, 12, '#8ecae6', 'right', 'normal');
+  // 집중력 게이지 (힘듦: 보라색 / 정신집중을 시작할 수 없으면 회색)
+  const mindColor = f => f.exhausted ? '#c77dff'
+    : (!f.focusing && f.mind < RULES.mindMinStart) ? '#6c757d' : '#8ecae6';
+  const pw = drawMindBar(p, 30, false, mindColor(p));
+  const ew = drawMindBar(e, 930, true, mindColor(e));
+  text(`집중력 ${Math.floor(p.mind)}/${mindCap(p)}`, 38 + pw, 80, 12, '#8ecae6', 'left', 'normal');
+  text(`집중력 ${Math.floor(e.mind)}/${mindCap(e)}`, 922 - ew, 80, 12, '#8ecae6', 'right', 'normal');
+
+  // 적용 중인 버프/디버프 (집중력 게이지 아래 한 줄)
+  drawStatusChips(p, 30, 94, false);
+  drawStatusChips(e, 930, 94, true);
 
   text(`나  ${Math.ceil(p.balance)}`, 32, 28, 18, '#fff', 'left');
   text(`${Math.ceil(e.balance)}  ${e.name}`, 928, 28, 18, '#fff', 'right');
   text(`STAGE ${game.stage + 1} / ${STAGES.length}`, W / 2, 40, 20, '#ffd166');
-  if (p.buffTimer > 0) text(`각성 ${p.buffTimer.toFixed(1)}s`, 32, 102, 15, '#ffd166', 'left');
 
   drawCooldowns(p);
   drawCooldowns(e);
 
   // 보유 증강
   if (game.augments.length) {
-    const names = game.augments.map(id => AUGMENTS.find(a => a.id === id).name);
+    // 같은 증강을 여러 번 얻으면 "이름 x2" 로 묶어서 표시
+    const counts = {};
+    for (const id of game.augments) counts[id] = (counts[id] || 0) + 1;
+    const names = Object.entries(counts).map(([id, n]) => AUGMENTS.find(a => a.id === id).name + (n > 1 ? ` x${n}` : ''));
     text(`증강: ${names.join(', ')}`, 20, H - 46, 13, '#ddd', 'left', 'normal');
   }
   text('→ 밀치기    ← 피하기    Space(홀드) 정신집중', W / 2, H - 18, 15, '#bbb', 'center', 'normal');
@@ -626,20 +932,21 @@ function drawHUD() {
 function drawFloats() {
   for (const fl of game.floats) {
     ctx.globalAlpha = Math.max(0, Math.min(1, fl.life * 1.5));
-    text(fl.text, fl.x, fl.y, 22, fl.color);
+    text(fl.text, fl.x, fl.y, 20, fl.color);
   }
   ctx.globalAlpha = 1;
 }
 
 function dim(alpha = 0.65) {
+  const r = visibleRect();
   ctx.fillStyle = `rgba(0,0,0,${alpha})`;
-  ctx.fillRect(0, 0, W, H);
+  ctx.fillRect(r.x, r.y, r.w, r.h);
 }
 
 function statsLine() {
   const s = game.playerStats;
-  return `공격력 ${s.atk.toFixed(1)}   공격속도 ${s.atkSpeed.toFixed(2)}   균형감소 ${s.decay.toFixed(2)}/s   피격배율 ${(s.hitTaken * 100).toFixed(0)}%` +
-    (s.counterDmg ? `   반격 ${s.counterDmg}` : '');
+  return `공격력 ${s.atk.toFixed(1)}   공격속도 ${s.atkSpeed.toFixed(2)}   힘듦 시 균형감소 ${s.decay.toFixed(2)}/s   피격배율 ${(s.hitTaken * 100).toFixed(0)}%` +
+    `   반격 x${s.counterMult.toFixed(1)}` + (s.fastCounter ? ` (0.5초 안 x${RULES.fastCounterMult.toFixed(1)})` : '');
 }
 
 function drawTitle() {
@@ -652,6 +959,7 @@ function drawTitle() {
   text('Space 홀드  정신집중 (집중력을 써서 균형 회복, 대신 밀리면 2배 피해)', W / 2, 354, 20, '#bde0fe');
   const blink = Math.sin(game.time * 4) > 0;
   if (blink) text('Space를 눌러 시작', W / 2, 440, 26, '#fff');
+  text('F  전체화면 켜기/끄기', W / 2, 495, 15, '#999', 'center', 'normal');
 }
 
 function drawAugment() {
@@ -684,23 +992,43 @@ function drawEndScreen(title, color, sub) {
 }
 
 function render() {
+  // 화면 전체 클리어 후, 960x540 게임 좌표를 창 크기에 맞게 확대/중앙 정렬
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#111';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const s = view.dpr * view.scale;
+  ctx.setTransform(s, 0, 0, s, view.dpr * view.ox, view.dpr * view.oy);
+
   if (game.scene === 'title') { drawTitle(); return; }
 
+  const cam = cameraState();
   ctx.save();
-  if (game.shake > 0) ctx.translate(rand(-game.shake, game.shake) * 0.5, rand(-game.shake, game.shake) * 0.5);
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(cam.zoom, cam.zoom);
+  ctx.translate(-cam.x, -cam.y);
+  if (game.shake > 0) ctx.translate(rand(-game.shake, game.shake), rand(-game.shake, game.shake) * 0.6);
   drawBackground();
   drawFighter(game.player);
   drawFighter(game.enemy);
   drawFloats();
   ctx.restore();
-  drawHUD();
+
+  // 피격 플래시
+  if (game.flash > 0) {
+    const r = visibleRect();
+    ctx.fillStyle = `rgba(255,255,255,${Math.min(0.35, game.flash * 2)})`;
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+  }
+
+  // 클로즈업 중에는 HUD 숨김 (줌아웃되면서 나타남)
+  if (cam.zoom < 1.15) drawHUD();
 
   if (game.scene === 'fight') {
     if (game.phase === 'intro') {
-      dim(0.35);
-      text(`STAGE ${game.stage + 1}`, W / 2, 200, 40, '#ffd166');
-      text(`VS  ${game.enemy.name}`, W / 2, 255, 34, '#fff');
-      text(game.timer > 0.5 ? '준비...' : '시작!', W / 2, 320, 28, '#eee');
+      dim(0.2);
+      text(`STAGE ${game.stage + 1}`, W / 2, 400, 34, '#ffd166');
+      text(`VS  ${game.enemy.name}`, W / 2, 445, 30, '#fff');
+      text(game.timer > 0.5 ? '준비...' : '시작!', W / 2, 490, 26, '#eee');
     } else if (game.phase === 'end') {
       text(game.winner === 'player' ? '승리!' : '쓰러졌다...', W / 2, 200, 56,
         game.winner === 'player' ? '#ffd166' : '#ef476f');
@@ -720,7 +1048,8 @@ function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   game.time += dt;
-  if (game.scene === 'fight') updateFight(dt);
+  if (game.hitStop > 0) game.hitStop = Math.max(0, game.hitStop - dt); // 히트스톱: 잠깐 멈춤
+  else if (game.scene === 'fight') updateFight(dt);
   if (game.scene !== 'title') updateFloats(dt);
   render();
   requestAnimationFrame(loop);

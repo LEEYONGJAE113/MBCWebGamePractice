@@ -3,8 +3,8 @@
   "configurations": [
     {
       "name": "game",
-      "runtimeExecutable": "node",
-      "runtimeArgs": ["C:\\Users\\mbc\\AppData\\Local\\Temp\\claude\\595ae11bae9e3f6e\\a80fddd6-9f05-4b44-85dc-957fcf74491a\\scratchpad\\serve.js", "C:\\Users\\mbc\\Desktop\\Unity\\Projects\\MBCWebGame", "8123"],
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\mbc\\AppData\\Local\\Temp\\claude\\1e29241e9becde6f\\eaaf7063-c18e-4b21-b28c-8332287f15f5\\scratchpad\\serve.ps1", "C:\\Project\\MBCWebGamePractice", "8123"],
       "port": 8123
     }
   ]
