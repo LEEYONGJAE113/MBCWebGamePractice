@@ -1,0 +1,8 @@
+base = 기본 자세. 
+dodge = 회피 자세.
+down = 패배.
+focus = 정신집중.
+hit = 피격 자세.
+Push = 밀치기 자세.
+win = 승리.
+windup = 기본과 밀치기의 사이 자세
