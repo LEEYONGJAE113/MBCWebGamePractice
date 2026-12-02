@@ -64,7 +64,10 @@ loadImage('impact', ['BG_Flash.png']);       // 타격 순간 번쩍 효과
 for (const who of ['player', 'enemy']) {
   for (const s of IMG_STATES) {
     // 예: Player_windup.png / Player_Push.png / player_push.png
-    loadImage(`${who}_${s}`, [`${cap(who)}_${s}.png`, `${cap(who)}_${cap(s)}.png`, `${who}_${s}.png`]);
+    // 기본 자세(idle)는 파일명 'base' 사용 (Player_base.png / Enemy_base.png)
+    const names = s === 'idle' ? ['base', 'idle'] : [s];
+    const files = names.flatMap(n => [`${cap(who)}_${n}.png`, `${cap(who)}_${cap(n)}.png`, `${who}_${n}.png`]);
+    loadImage(`${who}_${s}`, files);
   }
 }
 
@@ -76,10 +79,17 @@ const BG_FLOOR = 570 / 864;
 const SPRITE = {
   srcSize: 920,
   drawH: 235,                 // 화면에 그릴 이미지 높이 (캐릭터 키 약 230)
-  anchorX: { default: 470, down: 400, win: 450 },
-  footY: 918,
+  anchorX: 470,               // 서 있는 자세의 발 위치 x
+  footY: 918,                 // 발끝 y (이미지 아래 끝)
+  // 이미지별 예외 (쓰러짐·승리처럼 발 위치가 다른 그림)
+  override: {
+    player_down: { x: 400 },
+    player_win: { x: 450 },
+    enemy_down: { x: 370, footY: 870 },
+    enemy_win: { x: 440, footY: 906 },
+  },
 };
-// 해당 상태 이미지가 없을 때 대신 쓸 이미지 (기본 자세 이미지가 없으면 밀치기 준비 자세 사용)
+// 해당 상태 이미지가 없을 때 대신 쓸 이미지 (기본 자세 _base 이미지가 없을 때만 밀치기 준비 자세로 대체)
 const IMG_FALLBACK = { idle: ['windup', 'dodge'], win: ['idle', 'windup'] };
 
 // ---------- 규칙 / 밸런스 수치 ----------
@@ -144,6 +154,7 @@ const PLAYER_BASE = {
   crisis: false,    // 위기의식: 밀치기 3번 빗나가면 다음 적중까지 공격력 증가
   madness: false,   // 광기: 정신집중으로 균형 회복 불가, 대신 적중 시 피해의 10% 회복
   staggerMult: 1,   // 밀린 뒤 행동 불가(자세 회복) 시간 배율 (오뚜기로 감소)
+  noStun: false,    // 계란으로 많이치기: 내 밀치기에 맞아도 상대가 휘청(행동 불가)하지 않음
 };
 
 // ---------- 스테이지(상대) ----------
@@ -163,12 +174,12 @@ const STAGES = [
 // unique: true 인 증강은 한 번만 획득 가능
 const AUGMENTS = [
   { id: 'atk',     name: '근력 단련',   desc: '공격력 +25%',                        apply: s => { s.atk *= 1.25; } },
-  { id: 'spd',     name: '빠른 손',     desc: '공격속도 +20%',                      apply: s => { s.atkSpeed *= 1.2; } },
+  { id: 'spd',     name: '빠른 손',     desc: '공격속도 +10%',                      apply: s => { s.atkSpeed *= 1.1; } },
   { id: 'tumbler', name: '오뚜기', desc: '밀린 뒤 자세를 되찾는 시간 -40%', apply: s => { s.staggerMult *= 0.6; } },
   { id: 'guard',   name: '밸런스 킹', desc: '밀렸을 때 균형 감소 -15%',           apply: s => { s.hitTaken *= 0.85; } },
   { id: 'counter', name: '반격의 달인', desc: '회피 성공 후 0.5초 안에 반격 시 피해 1.4배', unique: true, apply: s => { s.fastCounter = true; } },
   { id: 'heavy',   name: '리더는 묵직해야 한다', desc: '공격속도 -45%, 공격력 +80%', unique: true, apply: s => { s.atkSpeed *= 0.55; s.atk *= 1.8; } },
-  { id: 'rapid',   name: '계란으로 많이치기', desc: '공격속도 +80%, 공격력 -40%', unique: true, apply: s => { s.atkSpeed *= 1.8; s.atk *= 0.6; } },
+  { id: 'rapid',   name: '계란으로 많이치기', desc: '공격속도 +80%, 공격력 -40%, 상대가 더 이상 자세가 무너지지 않음', unique: true, apply: s => { s.atkSpeed *= 1.8; s.atk *= 0.6; s.noStun = true; } },
   { id: 'zen',     name: '집중 각성',   desc: '정신집중 0.6초 이상 후 3초간 공격력·공격속도 +35%', unique: true, apply: s => { s.focusBuff = true; } },
   { id: 'superfocus', name: '초집중!', desc: '집중력 최대량 +25 (추가분은 맞부딪힘으로만 회복) 집중력이 꽉 차면 공격력 +60%', unique: true, apply: s => { s.mindBonus += RULES.superFocusBonus; } },
   { id: 'sleepwalk', name: '몽유병', desc: '급성피로 상태인 동안 공격속도 +80% (중복 획득 시 누적)', apply: s => { s.sleepwalk += 1; } },
@@ -356,12 +367,15 @@ function resolveAttack(att, def) {
     endFocus(def, false);    // 집중 끊김 (각성 없음)
     // 자세 회복 시간: 받은 피해에 비례 (기준 피해보다 세게 맞으면 길어지고, 약하면 짧아짐)
     // 오뚜기는 여기에 배율로 줄여줌
-    const dmgScale = staggerDmgScale(dmg);
+    // [계란으로 많이치기] 공격자가 보유하면 상대가 휘청하지 않음 (피격 모션도 아주 짧게)
+    const noStun = att.stats.noStun;
+    const dmgScale = noStun ? 0 : staggerDmgScale(dmg);
     def.stagger = RULES.staggerTime * dmgScale * def.stats.staggerMult;
     // 집중 중 피격은 더 오래, 더 크게 흔들림
     def.hitScale = wasFocusing ? 1.8 : 1;
     // 피격 모션도 자세 회복 시간에 맞춰 늘이고 줄임 (오뚜기면 빨리 일어섬)
-    def.hitDur = HIT_ANIM_TIME * (wasFocusing ? 1.4 : 1) * Math.max(0.5, dmgScale * def.stats.staggerMult);
+    def.hitDur = noStun ? 0.12
+      : HIT_ANIM_TIME * (wasFocusing ? 1.4 : 1) * Math.max(0.5, dmgScale * def.stats.staggerMult);
     def.hitAnim = def.hitDur;
     addFloat(def, `-${Math.round(dmg)}`, isCounter ? '#ffb703' : '#ff5c5c');
     if (isCounter) addFloat(def, `반격 x${counterMult.toFixed(1)}!`, '#ffb703');
@@ -548,7 +562,7 @@ function startStage() {
   game.player = createFighter(game.playerStats, true, '나', '#f4f1de', 400, 1);
   game.enemy = createFighter({
     atk: cfg.atk, atkSpeed: cfg.atkSpeed, decay: cfg.decay, hitTaken: cfg.hitTaken,
-    focusRegen: cfg.focusRegen, windup: cfg.windup, counterMult: 1.2, fastCounter: false, focusBuff: false, mindBonus: 0, sleepwalk: 0, crisis: false, madness: false, staggerMult: 1,
+    focusRegen: cfg.focusRegen, windup: cfg.windup, counterMult: 1.2, fastCounter: false, focusBuff: false, mindBonus: 0, sleepwalk: 0, crisis: false, madness: false, staggerMult: 1, noStun: false,
   }, false, cfg.name, cfg.color, 560, -1);
   game.ai = createAI(cfg);
   game.scene = 'fight';
@@ -954,8 +968,9 @@ function drawFighter(f) {
   if (img) {
     // 발 위치를 바닥(0,0)에 맞춰 그림. 자세 그림 자체가 동작을 보여주므로 기울임은 절반만
     const s = SPRITE.drawH / SPRITE.srcSize;
-    const ax = SPRITE.anchorX[pose] ?? SPRITE.anchorX.default;
-    const dx = -ax * s + lean * 0.5, dy = -SPRITE.footY * s;
+    const ov = SPRITE.override[`${prefix}_${pose}`] || {};
+    const ax = ov.x ?? SPRITE.anchorX, fy = ov.footY ?? SPRITE.footY;
+    const dx = -ax * s + lean * 0.5, dy = -fy * s;
     const dw = img.width * s, dh = img.height * s;
     ctx.drawImage(img, dx, dy, dw, dh);
     if (flashWhite) {               // 맞는 순간 하얗게 번쩍 (같은 그림을 밝게 겹쳐 그림)
