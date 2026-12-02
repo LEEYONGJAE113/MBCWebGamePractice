@@ -36,6 +36,13 @@ const RULES = {
   dodgeCooldown: 0.8,
   staggerTime: 0.25,      // 밀렸을 때 행동 불가 시간
   pushAnimTime: 0.18,
+  // 집중력: 정신집중에만 쓰는 별도 자원. 총량을 작게 잡아서
+  // 집중으로 되찾는 균형이 자연 감소를 따라잡지 못하게 함 (판이 늘어지지 않도록)
+  mindMax: 50,            // 집중력 총량 (가득 차 있으면 1.25초 집중 → 균형 약 22 회복)
+  mindStart: 50,          // 스테이지 시작 시 집중력 (가득 참)
+  mindDrain: 40,          // 정신집중 중 초당 집중력 소모
+  mindRecover: 1.2,       // 집중 안 할 때 초당 회복 (0→50 약 42초, 균형으로 치면 초당 약 0.5)
+  mindMinStart: 15,       // 정신집중 시작에 필요한 최소 집중력
   focusBuffMinTime: 0.6,  // [집중 각성] 발동에 필요한 최소 집중 시간
   focusBuffDuration: 3,
   focusBuffMult: 1.35,
@@ -112,6 +119,7 @@ function createFighter(stats, isPlayer, name, color, x, dir) {
     dodgeTimer: 0, dodgeCd: 0,
     stagger: 0,
     focusing: false, focusTime: 0,
+    mind: RULES.mindStart,
     buffTimer: 0,
     pushAnim: 0, hitAnim: 0,
     down: false,
@@ -141,6 +149,7 @@ function startDodge(f) {
 
 function startFocus(f) {
   if (!canAct(f) || f.focusing) return;
+  if (f.mind < RULES.mindMinStart) return; // 집중력 부족
   f.focusing = true;
   f.focusTime = 0;
 }
@@ -198,10 +207,17 @@ function updateFighter(f, opp, dt) {
   // 균형 자연 감소
   f.balance -= f.stats.decay * dt;
 
-  // 정신집중 회복
+  // 정신집중: 집중력을 소모해 균형 회복, 집중력이 바닥나면 자동 종료
   if (f.focusing) {
     f.focusTime += dt;
     f.balance = Math.min(RULES.maxBalance, f.balance + f.stats.focusRegen * dt);
+    f.mind -= RULES.mindDrain * dt;
+    if (f.mind <= 0) {
+      f.mind = 0;
+      endFocus(f, true);
+    }
+  } else {
+    f.mind = Math.min(RULES.mindMax, f.mind + RULES.mindRecover * dt);
   }
 
   // 밀치기 준비 → 판정
@@ -583,10 +599,18 @@ function drawHUD() {
   const pr = p.balance / RULES.maxBalance, er = e.balance / RULES.maxBalance;
   drawBar(30, 46, 370, 24, pr, balanceColor(pr), false);
   drawBar(560, 46, 370, 24, er, balanceColor(er), true);
+  // 집중력 게이지 (정신집중을 시작할 수 없으면 회색)
+  const mindColor = f => (!f.focusing && f.mind < RULES.mindMinStart) ? '#6c757d' : '#8ecae6';
+  const mw = RULES.mindMax * 2.2; // 총량이 작으면 게이지도 짧게
+  drawBar(30, 76, mw, 8, p.mind / RULES.mindMax, mindColor(p), false);
+  drawBar(930 - mw, 76, mw, 8, e.mind / RULES.mindMax, mindColor(e), true);
+  text('집중력', 38 + mw, 80, 12, '#8ecae6', 'left', 'normal');
+  text('집중력', 922 - mw, 80, 12, '#8ecae6', 'right', 'normal');
+
   text(`나  ${Math.ceil(p.balance)}`, 32, 28, 18, '#fff', 'left');
   text(`${Math.ceil(e.balance)}  ${e.name}`, 928, 28, 18, '#fff', 'right');
   text(`STAGE ${game.stage + 1} / ${STAGES.length}`, W / 2, 40, 20, '#ffd166');
-  if (p.buffTimer > 0) text(`각성 ${p.buffTimer.toFixed(1)}s`, 32, 88, 15, '#ffd166', 'left');
+  if (p.buffTimer > 0) text(`각성 ${p.buffTimer.toFixed(1)}s`, 32, 102, 15, '#ffd166', 'left');
 
   drawCooldowns(p);
   drawCooldowns(e);
@@ -625,7 +649,7 @@ function drawTitle() {
   text('발은 고정, 손바닥으로 밀고 피해서 상대의 균형을 무너뜨려라', W / 2, 220, 20, '#eee', 'center', 'normal');
   text('→  밀치기', W / 2, 290, 20, '#f4a261');
   text('←  피하기 (상대가 헛밀면 균형이 깎임)', W / 2, 322, 20, '#8ecae6');
-  text('Space 홀드  정신집중 (균형 회복, 대신 밀리면 2배 피해)', W / 2, 354, 20, '#bde0fe');
+  text('Space 홀드  정신집중 (집중력을 써서 균형 회복, 대신 밀리면 2배 피해)', W / 2, 354, 20, '#bde0fe');
   const blink = Math.sin(game.time * 4) > 0;
   if (blink) text('Space를 눌러 시작', W / 2, 440, 26, '#fff');
 }
