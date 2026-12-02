@@ -92,7 +92,6 @@ const RULES = {
   dodgeCooldown: 0.8,
   staggerTime: 0.25,      // 밀렸을 때 행동 불가 시간 (기준 피해를 받았을 때)
   staggerRefPct: 12,      // 자세 회복 시간 기준 피해 (최대 균형 대비 %). 24%면 2배, 6%면 절반
-  staggerScaleMin: 0.4,   // 피해 비례 배율 하한 (아주 약하게 맞아도 최소 이만큼)
   staggerScaleMax: 2.5,   // 피해 비례 배율 상한 (아주 세게 맞아도 최대 이만큼)
   aiFeintChance: 0.3,     // 상대가 밀치는 척('!' 예고)만 하고 회피할 확률 (영리함에 따라 x0.5~x1.5)
   aiSkillDodgeBonus: 0.2, // 영리함 1일 때 추가 회피 확률
@@ -292,7 +291,7 @@ function endFocus(f, allowBuff) {
 // 받은 피해를 최대 균형 대비 %로 바꿔서 기준 %와 비교
 function staggerDmgScale(dmg) {
   const pct = dmg / RULES.maxBalance * 100;
-  return Math.min(RULES.staggerScaleMax, Math.max(RULES.staggerScaleMin, pct / RULES.staggerRefPct));
+  return Math.min(RULES.staggerScaleMax, pct / RULES.staggerRefPct); // 하한 없음: 약한 공격은 그만큼 짧게
 }
 
 function resolveAttack(att, def) {
