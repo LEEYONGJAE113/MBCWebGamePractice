@@ -129,6 +129,8 @@ const RULES = {
   crisisMisses: 3,        // [위기의식] 발동에 필요한 연속 빗나감 횟수 (상대가 피함)
   crisisAtkMult: 1.5,     // [위기의식] 발동 중 공격력 배율 (적중하면 해제)
   madnessLifesteal: 0.1,  // [광기] 공격 적중 시 준 피해의 이 비율만큼 균형 회복
+  mageWhiffMult: 2.5,     // [전직 - 마법사] 공격이 빗나갈 때 내 집중력 감소 배율 (기본 10 → 25)
+  mageMindDrain: 10,      // [전직 - 마법사] 공격 적중 시 상대 집중력 감소량
   exhaustRecover: 0.5,    // [급성피로] 해제에 필요한 집중력 비율 (총량의 50%)
   dodgeCounterTime: 1.0,  // 회피 성공 후 이 시간 안에 밀치기 시작하면 반격
   fastCounterTime: 0.5,   // [반격의 달인] 회피 후 이 시간 안에 반격하면
@@ -155,6 +157,7 @@ const PLAYER_BASE = {
   madness: false,   // 광기: 정신집중으로 균형 회복 불가, 대신 적중 시 피해의 10% 회복
   staggerMult: 1,   // 밀린 뒤 행동 불가(자세 회복) 시간 배율 (오뚜기로 감소)
   noStun: false,    // 계란으로 많이치기: 내 밀치기에 맞아도 상대가 휘청(행동 불가)하지 않음
+  mage: false,      // 전직 - 마법사: 빗나가면 집중력 크게 감소, 맞히면 상대 집중력 감소
 };
 
 // ---------- 스테이지(상대) ----------
@@ -185,6 +188,7 @@ const AUGMENTS = [
   { id: 'sleepwalk', name: '몽유병', desc: '급성피로 상태인 동안 공격속도 +80% (중복 획득 시 누적)', apply: s => { s.sleepwalk += 1; } },
   { id: 'crisis', name: '위기의식', desc: '밀치기가 연속 3번 빗나가면 다음 적중까지 공격력 +50%', unique: true, apply: s => { s.crisis = true; } },
   { id: 'madness', name: '광기', desc: '정신집중으로 균형을 회복할 수 없음. 대신 밀치기 적중 시 피해의 10%만큼 균형 회복', unique: true, apply: s => { s.madness = true; } },
+  { id: 'mage', name: '전직 - 마법사', desc: '밀치기가 빗나가면 집중력이 크게 감소 (-25). 대신 적중 시 상대 집중력 -10', unique: true, apply: s => { s.mage = true; } },
 ];
 
 // ---------- 게임 상태 ----------
@@ -330,8 +334,10 @@ function resolveAttack(att, def) {
     // 회피 성공 → 공격자가 헛힘
     att.stagger = RULES.whiffStagger;
     addFloat(def, '회피!', '#8ecae6');
-    att.mind = Math.max(0, att.mind - RULES.whiffMindPenalty);
-    addFloat(att, `집중력 -${RULES.whiffMindPenalty}`, '#6c9bd2');
+    // [전직 - 마법사] 빗나가면 집중력이 크게 깎임
+    const whiffMind = RULES.whiffMindPenalty * (att.stats.mage ? RULES.mageWhiffMult : 1);
+    att.mind = Math.max(0, att.mind - whiffMind);
+    addFloat(att, `집중력 -${Math.round(whiffMind)}`, '#6c9bd2');
     att.hitAnim = 0.15;       // 헛힘에 살짝 휘청
     att.hitDur = HIT_ANIM_TIME;
     att.hitScale = 1;
@@ -360,6 +366,12 @@ function resolveAttack(att, def) {
       const heal = Math.min(RULES.maxBalance - att.balance, dmg * RULES.madnessLifesteal);
       att.balance += heal;
       if (heal > 0.05) addFloat(att, `+${heal.toFixed(1)}`, '#57cc99');
+    }
+    // [전직 - 마법사] 적중 시 상대 집중력 감소 (0이 되면 상대가 급성피로)
+    if (att.stats.mage && def.mind > 0) {
+      const drain = Math.min(def.mind, RULES.mageMindDrain);
+      def.mind -= drain;
+      addFloat(def, `집중력 -${Math.round(drain)}`, '#9d7bff');
     }
     def.windup = 0;          // 준비 중이던 밀치기 취소
     def.tell = 0;            // 회피 예고도 취소
@@ -562,7 +574,7 @@ function startStage() {
   game.player = createFighter(game.playerStats, true, '나', '#f4f1de', 400, 1);
   game.enemy = createFighter({
     atk: cfg.atk, atkSpeed: cfg.atkSpeed, decay: cfg.decay, hitTaken: cfg.hitTaken,
-    focusRegen: cfg.focusRegen, windup: cfg.windup, counterMult: 1.2, fastCounter: false, focusBuff: false, mindBonus: 0, sleepwalk: 0, crisis: false, madness: false, staggerMult: 1, noStun: false,
+    focusRegen: cfg.focusRegen, windup: cfg.windup, counterMult: 1.2, fastCounter: false, focusBuff: false, mindBonus: 0, sleepwalk: 0, crisis: false, madness: false, staggerMult: 1, noStun: false, mage: false,
   }, false, cfg.name, cfg.color, 560, -1);
   game.ai = createAI(cfg);
   game.scene = 'fight';
@@ -1018,6 +1030,7 @@ function activeStatuses(f) {
   if (isSuperFocus(f)) list.push({ label: `초집중 공격력 x${RULES.superFocusAtkMult}`, color: '#ff9f1c' });
   // (반격 기회는 캐릭터 머리 위에 표시)
   if (f.stats.madness) list.push({ label: `광기 흡혈 ${Math.round(RULES.madnessLifesteal * 100)}%`, color: '#57cc99' });
+  if (f.stats.mage) list.push({ label: `마법사 적중 시 상대 집중력 -${RULES.mageMindDrain}`, color: '#9d7bff' });
   if (f.crisisActive) list.push({ label: `위기의식 공격력 x${RULES.crisisAtkMult}`, color: '#ff6b6b' });
   else if (f.stats.crisis && f.missStreak > 0) list.push({ label: `위기의식 ${f.missStreak}/${RULES.crisisMisses}`, color: '#ff9e9e', ratio: f.missStreak / RULES.crisisMisses });
   if (isSleepwalking(f)) list.push({ label: `몽유병 공속 x${sleepwalkMult(f).toFixed(1)}`, color: '#c77dff' });
