@@ -373,14 +373,17 @@ function resolveAttack(att, def) {
       def.mind -= drain;
       addFloat(def, `집중력 -${Math.round(drain)}`, '#9d7bff');
     }
-    def.windup = 0;          // 준비 중이던 밀치기 취소
-    def.tell = 0;            // 회피 예고도 취소
-    def.counterReady = 0;
+    // [계란으로 많이치기] 공격자가 보유하면 상대가 휘청하지 않고(피격 모션도 아주 짧게),
+    // 준비 중이던 밀치기·회피 예고도 끊기지 않음
+    const noStun = att.stats.noStun;
+    if (!noStun) {
+      def.windup = 0;          // 준비 중이던 밀치기 취소
+      def.tell = 0;            // 회피 예고도 취소
+      def.counterReady = 0;
+    }
     endFocus(def, false);    // 집중 끊김 (각성 없음)
     // 자세 회복 시간: 받은 피해에 비례 (기준 피해보다 세게 맞으면 길어지고, 약하면 짧아짐)
     // 오뚜기는 여기에 배율로 줄여줌
-    // [계란으로 많이치기] 공격자가 보유하면 상대가 휘청하지 않음 (피격 모션도 아주 짧게)
-    const noStun = att.stats.noStun;
     const dmgScale = noStun ? 0 : staggerDmgScale(dmg);
     def.stagger = RULES.staggerTime * dmgScale * def.stats.staggerMult;
     // 집중 중 피격은 더 오래, 더 크게 흔들림
@@ -471,7 +474,9 @@ function createAI(cfg) {
     think: rand(cfg.think[0], cfg.think[1]), focusLeft: 0,
     // 빈틈 대응: 빈틈을 본 뒤 반응까지 걸리는 시간 (영리할수록 빠름)
     react: -1, reactAction: null,
-    seenPlayerStagger: false, seenOwnCounter: false,
+    seenPlayerStagger: false, seenOwnCounter: false, seenPlayerPush: false,
+    retaliate: -1,     // 맞받아 밀기까지 남은 반응 시간
+    punishLeft: 0,     // 맞받아 밀기를 계속 시도할 남은 시간
   };
 }
 
@@ -502,6 +507,28 @@ function aiOnPlayerAttack() {
 function updateAI(dt) {
   const ai = game.ai, e = game.enemy, p = game.player;
   if (e.down || p.down) return;
+
+  // ----- [영리함] 맞받아 밀기 -----
+  // 플레이어 밀치기가 막 끝났는데 나는 휘청하지 않은 경우(계란으로 많이치기 등) → 바로 맞받아 밀기.
+  // 플레이어는 방금 민 직후라 다음 밀치기 준비 중이 아니므로 맞부딪힘이 잘 안 남.
+  // (빗나간 경우는 플레이어가 휘청 → 아래 '빈틈 노리기'가 처리)
+  if (p.pushAnim > 0 && !ai.seenPlayerPush) {
+    ai.seenPlayerPush = true;
+    if (e.stagger <= 0 && p.stagger <= 0 && Math.random() < ai.skill) {
+      if (e.tell > 0) e.tell = 0;      // 이미 맞았으니 준비하던 회피는 접고 반격
+      ai.retaliate = 0.04 + 0.12 * (1 - ai.skill) + rand(0, 0.03);
+    }
+  }
+  if (p.pushAnim <= 0) ai.seenPlayerPush = false;
+  if (ai.retaliate >= 0) {
+    ai.retaliate -= dt;
+    if (ai.retaliate < 0) ai.punishLeft = 0.25;  // 지금 못 움직이면(회피 동작 중 등) 잠깐 동안 계속 시도
+  }
+  if (ai.punishLeft > 0) {
+    ai.punishLeft -= dt;
+    if (e.cooldown <= 0 && startAttack(e, p)) ai.punishLeft = 0;
+  }
+
   if (e.tell > 0) return; // '!' 예고 중 (곧 회피)
 
   if (e.focusing) {
