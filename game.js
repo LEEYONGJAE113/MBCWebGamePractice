@@ -47,17 +47,40 @@ function toggleFullscreen() {
 
 // ---------- 이미지 (VARCO 이미지가 있으면 사용, 없으면 도형으로 대체) ----------
 // 모든 캐릭터 이미지는 "오른쪽을 바라보는" 방향으로 만들면 됨. 상대는 자동 좌우반전.
-const IMG_STATES = ['idle', 'windup', 'push', 'dodge', 'focus', 'hit', 'down'];
+const IMG_STATES = ['idle', 'windup', 'push', 'dodge', 'focus', 'hit', 'down', 'win'];
 const images = {};
-function loadImage(key, src) {
+// 후보 파일명을 차례로 시도해서 처음 성공한 것을 사용 (대소문자 다른 이름도 지원)
+function loadImage(key, candidates) {
+  const list = Array.isArray(candidates) ? candidates : [candidates];
   const img = new Image();
+  let i = 0;
   img.onload = () => { images[key] = img; };
-  img.src = src;
+  img.onerror = () => { if (++i < list.length) img.src = 'assets/images/' + list[i]; };
+  img.src = 'assets/images/' + list[0];
 }
-loadImage('background', 'assets/images/background.png');
+const cap = s => s[0].toUpperCase() + s.slice(1);
+loadImage('background', ['BG_Base.png', 'background.png']);
+loadImage('impact', ['BG_Flash.png']);       // 타격 순간 번쩍 효과
 for (const who of ['player', 'enemy']) {
-  for (const s of IMG_STATES) loadImage(`${who}_${s}`, `assets/images/${who}_${s}.png`);
+  for (const s of IMG_STATES) {
+    // 예: Player_windup.png / Player_Push.png / player_push.png
+    loadImage(`${who}_${s}`, [`${cap(who)}_${s}.png`, `${cap(who)}_${cap(s)}.png`, `${who}_${s}.png`]);
+  }
 }
+
+// 배경 이미지에서 캐릭터가 서는 링 바닥 높이 (이미지 높이 대비 비율, BG_Base.png 기준)
+const BG_FLOOR = 570 / 864;
+
+// 캐릭터 이미지 그리기 기준 (원본 920x920 기준 픽셀)
+// 발이 이미지 아래 끝(918)에 닿고, 서 있는 자세의 발 위치 x가 약 470
+const SPRITE = {
+  srcSize: 920,
+  drawH: 235,                 // 화면에 그릴 이미지 높이 (캐릭터 키 약 230)
+  anchorX: { default: 470, down: 400, win: 450 },
+  footY: 918,
+};
+// 해당 상태 이미지가 없을 때 대신 쓸 이미지 (기본 자세 이미지가 없으면 밀치기 준비 자세 사용)
+const IMG_FALLBACK = { idle: ['windup', 'dodge'], win: ['idle', 'windup'] };
 
 // ---------- 규칙 / 밸런스 수치 ----------
 const RULES = {
@@ -67,8 +90,12 @@ const RULES = {
   focusVulnMult: 2.0,     // 정신집중 중 밀리면 피해 배율
   dodgeWindow: 0.3,       // 피하기 판정 시간
   dodgeCooldown: 0.8,
-  staggerTime: 0.25,      // 밀렸을 때 행동 불가 시간
-  aiFeintChance: 0.3,     // 상대가 밀치는 척('!' 예고)만 하고 회피할 확률
+  staggerTime: 0.25,      // 밀렸을 때 행동 불가 시간 (기준 피해를 받았을 때)
+  staggerRefPct: 12,      // 자세 회복 시간 기준 피해 (최대 균형 대비 %). 24%면 2배, 6%면 절반
+  staggerScaleMin: 0.4,   // 피해 비례 배율 하한 (아주 약하게 맞아도 최소 이만큼)
+  staggerScaleMax: 2.5,   // 피해 비례 배율 상한 (아주 세게 맞아도 최대 이만큼)
+  aiFeintChance: 0.3,     // 상대가 밀치는 척('!' 예고)만 하고 회피할 확률 (영리함에 따라 x0.5~x1.5)
+  aiSkillDodgeBonus: 0.2, // 영리함 1일 때 추가 회피 확률
   pushAnimTime: 0.18,
   // 집중력: 정신집중에만 쓰는 별도 자원. 총량을 작게 잡아서
   // 집중으로 되찾는 균형이 자연 감소를 따라잡지 못하게 함 (판이 늘어지지 않도록)
@@ -122,14 +149,15 @@ const PLAYER_BASE = {
 
 // ---------- 스테이지(상대) ----------
 // dodge: 플레이어 밀치기를 피할 확률 / aggro: 공격 성향 / think: 판단 간격(초)
+// skill: AI 영리함 0~1 (빈틈 노리기·반격 활용·안전한 집중·밀치는 척 등. 층이 높을수록 높음)
 const STAGES = [
-  { name: '동네 꼬마',   color: '#7fb069', atk: 8,  atkSpeed: 0.7,  decay: 2.4, hitTaken: 1.15, focusRegen: 12, windup: 0.6,  dodge: 0.10, aggro: 0.45, think: [0.6, 1.1] },
-  { name: '체육부장',    color: '#e0a458', atk: 10, atkSpeed: 0.8,  decay: 2.6, hitTaken: 1.1,  focusRegen: 14, windup: 0.55, dodge: 0.18, aggro: 0.55, think: [0.5, 1.0] },
-  { name: '씨름 유망주', color: '#c8553d', atk: 13, atkSpeed: 0.8,  decay: 2.6, hitTaken: 0.95, focusRegen: 15, windup: 0.52, dodge: 0.22, aggro: 0.6,  think: [0.45, 0.9] },
-  { name: '태권도 사범', color: '#5c80bc', atk: 12, atkSpeed: 1.05, decay: 2.8, hitTaken: 1.0,  focusRegen: 16, windup: 0.46, dodge: 0.32, aggro: 0.65, think: [0.4, 0.8] },
-  { name: '스모 연습생', color: '#9b5de5', atk: 18, atkSpeed: 0.7,  decay: 2.8, hitTaken: 0.8,  focusRegen: 16, windup: 0.5,  dodge: 0.2,  aggro: 0.7,  think: [0.4, 0.8] },
-  { name: '무술 고수',   color: '#2a9d8f', atk: 15, atkSpeed: 1.15, decay: 3.0, hitTaken: 0.9,  focusRegen: 18, windup: 0.42, dodge: 0.42, aggro: 0.7,  think: [0.35, 0.7] },
-  { name: '손바닥의 신', color: '#e63946', atk: 18, atkSpeed: 1.25, decay: 3.0, hitTaken: 0.85, focusRegen: 20, windup: 0.38, dodge: 0.5,  aggro: 0.8,  think: [0.3, 0.6] },
+  { name: '동네 꼬마',   color: '#7fb069', atk: 8,  atkSpeed: 0.7,  decay: 2.4, hitTaken: 1.15, focusRegen: 12, windup: 0.6,  dodge: 0.10, aggro: 0.45, think: [0.6, 1.1], skill: 0 },
+  { name: '체육부장',    color: '#e0a458', atk: 10, atkSpeed: 0.8,  decay: 2.6, hitTaken: 1.1,  focusRegen: 14, windup: 0.55, dodge: 0.18, aggro: 0.55, think: [0.5, 1.0], skill: 0.15 },
+  { name: '씨름 유망주', color: '#c8553d', atk: 13, atkSpeed: 0.8,  decay: 2.6, hitTaken: 0.95, focusRegen: 15, windup: 0.52, dodge: 0.22, aggro: 0.6,  think: [0.45, 0.9], skill: 0.3 },
+  { name: '태권도 사범', color: '#5c80bc', atk: 12, atkSpeed: 1.05, decay: 2.8, hitTaken: 1.0,  focusRegen: 16, windup: 0.46, dodge: 0.32, aggro: 0.65, think: [0.4, 0.8], skill: 0.5 },
+  { name: '스모 연습생', color: '#9b5de5', atk: 18, atkSpeed: 0.7,  decay: 2.8, hitTaken: 0.8,  focusRegen: 16, windup: 0.5,  dodge: 0.2,  aggro: 0.7,  think: [0.4, 0.8], skill: 0.6 },
+  { name: '무술 고수',   color: '#2a9d8f', atk: 15, atkSpeed: 1.15, decay: 3.0, hitTaken: 0.9,  focusRegen: 18, windup: 0.42, dodge: 0.42, aggro: 0.7,  think: [0.35, 0.7], skill: 0.8 },
+  { name: '손바닥의 신', color: '#e63946', atk: 18, atkSpeed: 1.25, decay: 3.0, hitTaken: 0.85, focusRegen: 20, windup: 0.38, dodge: 0.5,  aggro: 0.8,  think: [0.3, 0.6], skill: 1 },
 ];
 
 // ---------- 증강 ----------
@@ -167,6 +195,7 @@ const game = {
   shake: 0,
   hitStop: 0,
   flash: 0,
+  impacts: [],        // 타격 번쩍 효과 (BG_Flash.png)
   time: 0,
 };
 
@@ -259,6 +288,13 @@ function endFocus(f, allowBuff) {
   f.focusTime = 0;
 }
 
+// 받은 피해에 따른 자세 회복 시간 배율
+// 받은 피해를 최대 균형 대비 %로 바꿔서 기준 %와 비교
+function staggerDmgScale(dmg) {
+  const pct = dmg / RULES.maxBalance * 100;
+  return Math.min(RULES.staggerScaleMax, Math.max(RULES.staggerScaleMin, pct / RULES.staggerRefPct));
+}
+
 function resolveAttack(att, def) {
   att.pushAnim = RULES.pushAnimTime;
   const counterMult = att.counterReady;
@@ -279,6 +315,7 @@ function resolveAttack(att, def) {
     addFloat(null, '맞부딪힘!', '#bde0fe');
     game.shake = Math.max(game.shake, 10);
     game.hitStop = RULES.hitStop;
+    addImpact((att.x + def.x) / 2, GROUND - 130, 0.8);  // 손바닥이 맞닿은 곳
   } else if (def.dodgeTimer > 0) {
     // 회피 성공 → 공격자가 헛힘
     att.stagger = RULES.whiffStagger;
@@ -318,11 +355,14 @@ function resolveAttack(att, def) {
     def.tell = 0;            // 회피 예고도 취소
     def.counterReady = 0;
     endFocus(def, false);    // 집중 끊김 (각성 없음)
-    def.stagger = RULES.staggerTime * def.stats.staggerMult; // 오뚜기: 자세 회복 빨라짐
+    // 자세 회복 시간: 받은 피해에 비례 (기준 피해보다 세게 맞으면 길어지고, 약하면 짧아짐)
+    // 오뚜기는 여기에 배율로 줄여줌
+    const dmgScale = staggerDmgScale(dmg);
+    def.stagger = RULES.staggerTime * dmgScale * def.stats.staggerMult;
     // 집중 중 피격은 더 오래, 더 크게 흔들림
     def.hitScale = wasFocusing ? 1.8 : 1;
-    // 피격 모션도 자세 회복 시간에 맞춰 줄임 (오뚜기면 빨리 일어섬)
-    def.hitDur = HIT_ANIM_TIME * (wasFocusing ? 1.4 : 1) * Math.max(0.5, def.stats.staggerMult);
+    // 피격 모션도 자세 회복 시간에 맞춰 늘이고 줄임 (오뚜기면 빨리 일어섬)
+    def.hitDur = HIT_ANIM_TIME * (wasFocusing ? 1.4 : 1) * Math.max(0.5, dmgScale * def.stats.staggerMult);
     def.hitAnim = def.hitDur;
     addFloat(def, `-${Math.round(dmg)}`, isCounter ? '#ffb703' : '#ff5c5c');
     if (isCounter) addFloat(def, `반격 x${counterMult.toFixed(1)}!`, '#ffb703');
@@ -332,6 +372,8 @@ function resolveAttack(att, def) {
     game.shake = Math.min(26 * shakeMult, (9 + dmg * 0.7) * shakeMult);
     game.hitStop = RULES.hitStop * (wasFocusing ? 1.8 : 1);
     game.flash = (def.isPlayer ? 0.18 : 0.1) * (wasFocusing ? 1.5 : 1);
+    // 맞은 쪽 몸 앞(손바닥이 닿는 곳)에 번쩍 효과, 피해가 클수록 크게
+    addImpact(def.x - def.dir * 30, GROUND - 130, Math.min(1.6, 0.7 + dmg / 30));
   }
 }
 
@@ -399,8 +441,17 @@ function updateFighter(f, opp, dt) {
 
 // ---------- AI ----------
 function createAI(cfg) {
-  return { cfg, think: rand(cfg.think[0], cfg.think[1]), focusLeft: 0 };
+  return {
+    cfg, skill: cfg.skill || 0,
+    think: rand(cfg.think[0], cfg.think[1]), focusLeft: 0,
+    // 빈틈 대응: 빈틈을 본 뒤 반응까지 걸리는 시간 (영리할수록 빠름)
+    react: -1, reactAction: null,
+    seenPlayerStagger: false, seenOwnCounter: false,
+  };
 }
+
+// 영리함에 따라 반응 시간 (skill 0: 0.4초 ~ skill 1: 0.08초)
+function aiReactTime(ai) { return 0.4 - 0.32 * ai.skill + rand(0, 0.06); }
 
 // 상대의 회피 예고: '!' + 밀치기 준비와 똑같은 자세를 보여준 뒤 회피
 // → '!'가 뜨면 밀치기인지 회피인지 겉모습으로는 구분 불가
@@ -414,7 +465,11 @@ function startDodgeTell(f, time) {
 function aiOnPlayerAttack() {
   const ai = game.ai, e = game.enemy, p = game.player;
   if (!ai || e.down) return;
-  if (Math.random() < ai.cfg.dodge) {
+  // [영리함] 집중 중에 플레이어가 밀기 시작하면 집중을 끊음 (집중 중 피격 2배를 피함)
+  if (e.focusing && Math.random() < ai.skill) endFocus(e, true);
+  // [영리함] 영리할수록 플레이어 밀치기를 잘 읽고 피함
+  const dodgeChance = Math.min(0.85, ai.cfg.dodge + RULES.aiSkillDodgeBonus * ai.skill);
+  if (Math.random() < dodgeChance) {
     startDodgeTell(e, p.windup - rand(0.03, 0.22));
   }
 }
@@ -426,28 +481,57 @@ function updateAI(dt) {
 
   if (e.focusing) {
     ai.focusLeft -= dt;
-    if (ai.focusLeft <= 0 || e.balance >= RULES.maxBalance - 1) endFocus(e, true);
+    // [영리함] 집중력을 바닥까지 쓰지 않음 (급성피로 회피)
+    const tooLow = ai.skill >= 0.3 && e.mind < 6;
+    if (ai.focusLeft <= 0 || tooLow || e.balance >= RULES.maxBalance - 1) endFocus(e, true);
     return;
+  }
+
+  // ----- [영리함] 빈틈 노리기: 매 프레임 확인, 반응 시간 뒤 행동 -----
+  // 플레이어가 헛치거나 맞아서 휘청이는 동안 → 밀기
+  if (p.stagger > 0 && !ai.seenPlayerStagger) {
+    ai.seenPlayerStagger = true;
+    if (Math.random() < ai.skill) { ai.react = aiReactTime(ai); ai.reactAction = 'punish'; }
+  }
+  if (p.stagger <= 0) ai.seenPlayerStagger = false;
+  // 내가 피한 직후(반격 기회) → 반격 배율 받고 밀기
+  if (e.counterTimer > 0 && !ai.seenOwnCounter) {
+    ai.seenOwnCounter = true;
+    if (Math.random() < ai.skill) { ai.react = aiReactTime(ai) * 0.7; ai.reactAction = 'punish'; }
+  }
+  if (e.counterTimer <= 0) ai.seenOwnCounter = false;
+  if (ai.react >= 0) {
+    ai.react -= dt;
+    if (ai.react < 0) {
+      if (ai.reactAction === 'punish' && e.cooldown <= 0) startAttack(e, p);
+      ai.reactAction = null;
+    }
   }
 
   ai.think -= dt;
   if (ai.think > 0) return;
   ai.think = rand(ai.cfg.think[0], ai.cfg.think[1]);
 
-  // 플레이어가 집중 중이면 노림
-  if (p.focusing && e.cooldown <= 0 && Math.random() < 0.85) {
+  // 플레이어가 집중 중이면 노림 (영리할수록 놓치지 않음)
+  if (p.focusing && e.cooldown <= 0 && Math.random() < 0.6 + 0.4 * ai.skill) {
     startAttack(e, p);
     return;
   }
   // 균형이 낮으면 정신집중
-  if (e.balance < 45 && p.windup <= 0 && Math.random() < 0.45) {
+  // [영리함] 플레이어가 곧 밀 수 있는 상태(쿨타임 거의 끝)면 집중하지 않음
+  const playerReady = p.cooldown < 0.3 && !p.focusing && p.stagger <= 0;
+  const focusLine = 45 + 10 * ai.skill;    // 영리할수록 미리 회복
+  if (e.balance < focusLine && p.windup <= 0 && e.mind >= 20 * ai.skill &&
+      !(playerReady && Math.random() < ai.skill) && Math.random() < 0.45) {
     startFocus(e);
     if (e.focusing) ai.focusLeft = rand(0.6, 1.5);
     return;
   }
   if (e.cooldown <= 0 && Math.random() < ai.cfg.aggro) {
     // 일정 확률로 밀치는 척('!' + 준비 자세)만 하고 회피 → 플레이어가 맞받아 밀면 헛침
-    if (e.dodgeCd <= 0 && Math.random() < RULES.aiFeintChance) startDodgeTell(e, e.stats.windup);
+    // [영리함] 영리할수록 밀치는 척을 자주 섞음
+    const feint = RULES.aiFeintChance * (0.5 + ai.skill);
+    if (e.dodgeCd <= 0 && Math.random() < feint) startDodgeTell(e, e.stats.windup);
     else startAttack(e, p);
   }
 }
@@ -472,6 +556,7 @@ function startStage() {
   game.phase = 'intro';
   game.timer = RULES.introTime;
   game.floats = [];
+  game.impacts = [];
   game.winner = null;
   keys.spaceLock = true; // 이전 화면에서 누르던 스페이스 무시
 }
@@ -609,6 +694,32 @@ function updateFloats(dt) {
   game.floats = game.floats.filter(fl => fl.life > 0);
   game.shake = Math.max(0, game.shake - 60 * dt);
   game.flash = Math.max(0, game.flash - dt);
+  for (const im of game.impacts) im.life -= dt;
+  game.impacts = game.impacts.filter(im => im.life > 0);
+}
+
+// ---------- 타격 번쩍 효과 ----------
+const IMPACT_LIFE = 0.22;
+function addImpact(x, y, size) {
+  game.impacts.push({ x, y, size, life: IMPACT_LIFE, rot: Math.random() * Math.PI });
+}
+function drawImpacts() {
+  const img = images.impact;
+  for (const im of game.impacts) {
+    const t = 1 - im.life / IMPACT_LIFE;           // 0 → 1
+    const d = 150 * im.size * (0.6 + 0.6 * t);     // 빠르게 커지면서
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 1 - t * t;                   // 사라짐
+    ctx.translate(im.x, im.y);
+    ctx.rotate(im.rot + t * 0.4);
+    if (img) ctx.drawImage(img, -d / 2, -d / 2, d, d);
+    else {                                         // 이미지가 없으면 원으로 대체
+      ctx.fillStyle = 'rgba(200,220,255,0.8)';
+      ctx.beginPath(); ctx.arc(0, 0, d / 4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
 }
 
 // ---------- 카메라 ----------
@@ -632,11 +743,39 @@ function cameraState() {
 }
 
 // ---------- 그리기 ----------
+// 글자 테두리 (가시성). render()에서 전투·시작 화면일 때만 켬 → 증강 선택/결과 화면은 제외
+let textOutline = false;
+const OUTLINE_MIN_SIZE = 14;   // 이보다 작은 글자(HUD 칩·쿨타임 라벨 등)는 테두리를 넣으면 오히려 뭉개져서 제외
+
+// 흰색·회색처럼 밝은 무채색 글자인지 (흰 테두리를 두르면 안 보이므로 이런 글자만 어두운 테두리)
+function isLightGray(color) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+  if (!m) return false;
+  let h = m[1];
+  if (h.length === 3) h = h.split('').map(c => c + c).join('');
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
+  return Math.max(r, g, b) - Math.min(r, g, b) < 24 && (r + g + b) / 3 > 150;
+}
+
 function text(str, x, y, size, color, align = 'center', weight = 'bold') {
   ctx.font = `${weight} ${size}px ${FONT}`;
-  ctx.fillStyle = color;
   ctx.textAlign = align;
   ctx.textBaseline = 'middle';
+  if (textOutline && size >= OUTLINE_MIN_SIZE) {
+    // 흰 테두리 + 바깥쪽 얇은 어두운 선 (연한 색 글자도 흰 테두리와 섞이지 않고, 밝은 배경에서도 보이게)
+    // 흰/회색 글자는 흰 테두리 대신 어두운 테두리만
+    const w = Math.max(2, size * 0.1);   // 흰 선 두께 (글자 크기의 10%)
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.lineWidth = w + 2;
+    ctx.strokeText(str, x, y);
+    if (!isLightGray(color)) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = w;
+      ctx.strokeText(str, x, y);
+    }
+  }
+  ctx.fillStyle = color;
   ctx.fillText(str, x, y);
 }
 
@@ -660,9 +799,16 @@ function drawBackground() {
   const r = visibleRect(), pad = 40;
   const x0 = r.x - pad, y0 = r.y - pad, w = r.w + pad * 2, h = r.h + pad * 2;
   if (images.background) {
+    // 배경의 링 바닥(이미지 높이의 BG_FLOOR 지점)이 캐릭터 발 위치(GROUND)에 오도록 맞추고,
+    // 보이는 영역을 빈틈없이 덮도록 확대 (가로는 가운데 정렬)
     const img = images.background;
-    const s = Math.max(w / img.width, h / img.height);
-    ctx.drawImage(img, x0 + (w - img.width * s) / 2, y0 + (h - img.height * s) / 2, img.width * s, img.height * s);
+    const fy = BG_FLOOR * img.height;
+    const s = Math.max(
+      w / img.width,
+      (GROUND - y0) / fy,
+      (y0 + h - GROUND) / (img.height - fy),
+    );
+    ctx.drawImage(img, W / 2 - img.width * s / 2, GROUND - fy * s, img.width * s, img.height * s);
     return;
   }
   const g = ctx.createLinearGradient(0, 0, 0, H);
@@ -680,8 +826,19 @@ function drawBackground() {
   ctx.fillRect(x0, GROUND, w, 4);
 }
 
+// 상태 이미지를 찾고, 없으면 대체 이미지 → 기본 자세 순으로 사용 (모두 없으면 null → 막대 인간)
+function spriteFor(prefix, pose) {
+  for (const p of [pose, ...(IMG_FALLBACK[pose] || []), 'idle', ...IMG_FALLBACK.idle]) {
+    const img = images[`${prefix}_${p}`];
+    if (img) return img;
+  }
+  return null;
+}
+
 function poseOf(f) {
   if (f.down) return 'down';
+  // 라운드 승리 자세
+  if (game.phase === 'end' && game.winner === (f.isPlayer ? 'player' : 'enemy')) return 'win';
   if (f.hitAnim > 0) return 'hit';
   if (f.dodgeTimer > 0) return 'dodge';
   if (f.windup > 0 || f.tell > 0) return 'windup'; // 회피 예고도 밀치기 준비와 같은 자세
@@ -733,7 +890,7 @@ function drawStickman(f, lean, arm, color) {
 function drawFighter(f) {
   const pose = poseOf(f);
   const prefix = f.isPlayer ? 'player' : 'enemy';
-  const img = images[`${prefix}_${pose}`] || images[`${prefix}_idle`];
+  const img = spriteFor(prefix, pose);
 
   let lean = 0, arm = 0.45, shakeX = 0, shakeY = 0, knock = 0, hitTilt = 0;
   switch (pose) {
@@ -766,7 +923,8 @@ function drawFighter(f) {
   ctx.save();
   ctx.translate(f.x + shakeX - f.dir * knock, GROUND + shakeY);
   ctx.scale(f.dir, 1);
-  ctx.rotate(f.down ? -1.35 : wobble + hitTilt);
+  // 쓰러짐: 막대 인간은 회전시켜 눕히고, 이미지는 쓰러진 그림 그대로 사용
+  ctx.rotate(f.down ? (img ? 0 : -1.35) : wobble + hitTilt);
 
   // 정신집중 오라
   if (f.focusing) {
@@ -795,8 +953,19 @@ function drawFighter(f) {
   }
 
   if (img) {
-    const h = 230, w = img.width * h / img.height;
-    ctx.drawImage(img, -w / 2 + lean, -h, w, h);
+    // 발 위치를 바닥(0,0)에 맞춰 그림. 자세 그림 자체가 동작을 보여주므로 기울임은 절반만
+    const s = SPRITE.drawH / SPRITE.srcSize;
+    const ax = SPRITE.anchorX[pose] ?? SPRITE.anchorX.default;
+    const dx = -ax * s + lean * 0.5, dy = -SPRITE.footY * s;
+    const dw = img.width * s, dh = img.height * s;
+    ctx.drawImage(img, dx, dy, dw, dh);
+    if (flashWhite) {               // 맞는 순간 하얗게 번쩍 (같은 그림을 밝게 겹쳐 그림)
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.6;
+      ctx.drawImage(img, dx, dy, dw, dh);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    }
   } else {
     drawStickman(f, lean, arm, flashWhite ? '#ffffff' : f.color);
   }
@@ -931,6 +1100,18 @@ function drawMindBar(f, x, fromRight, baseColor) {
 function drawHUD() {
   const p = game.player, e = game.enemy;
   const pr = p.balance / RULES.maxBalance, er = e.balance / RULES.maxBalance;
+  // 밝은 배경 위에서도 HUD 글자가 잘 보이도록 위/아래에 어두운 그라데이션 띠
+  const r = visibleRect();
+  let g = ctx.createLinearGradient(0, r.y, 0, 135);
+  g.addColorStop(0, 'rgba(0,0,0,0.7)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(r.x, r.y, r.w, 135 - r.y);
+  g = ctx.createLinearGradient(0, H - 70, 0, r.y + r.h);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.75)');
+  ctx.fillStyle = g;
+  ctx.fillRect(r.x, H - 70, r.w, r.y + r.h - (H - 70));
   drawBar(30, 46, 370, 24, pr, balanceColor(pr), false);
   drawBar(560, 46, 370, 24, er, balanceColor(er), true);
   // 집중력 게이지 (급성피로: 보라색 / 정신집중을 시작할 수 없으면 회색)
@@ -980,7 +1161,7 @@ function dim(alpha = 0.65) {
 function statsLine() {
   const s = game.playerStats;
   return `공격력 ${s.atk.toFixed(1)}   공격속도 ${s.atkSpeed.toFixed(2)}   급성피로 시 균형감소 ${s.decay.toFixed(2)}/s   피격배율 ${(s.hitTaken * 100).toFixed(0)}%` +
-    `   자세회복 ${(RULES.staggerTime * s.staggerMult).toFixed(2)}s` +
+    `   자세회복 ${(RULES.staggerTime * s.staggerMult).toFixed(2)}s(피해 ${RULES.staggerRefPct}% 기준)` +
     `   반격 x${s.counterMult.toFixed(1)}` + (s.fastCounter ? ` (0.5초 안 x${RULES.fastCounterMult.toFixed(1)})` : '');
 }
 
@@ -1040,6 +1221,7 @@ function render() {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   const s = view.dpr * view.scale;
   ctx.setTransform(s, 0, 0, s, view.dpr * view.ox, view.dpr * view.oy);
+  textOutline = game.scene === 'fight' || game.scene === 'title';   // 전투 중 + 시작 화면 글자에 테두리
 
   if (game.scene === 'title') { drawTitle(); return; }
 
@@ -1052,6 +1234,7 @@ function render() {
   drawBackground();
   drawFighter(game.player);
   drawFighter(game.enemy);
+  drawImpacts();
   drawFloats();
   ctx.restore();
 
