@@ -254,6 +254,10 @@ const game = {
 
 const keys = { space: false, spaceLock: false };
 
+// 조작 설명 표시 여부 (H 키로 켜기/끄기). 게임은 항상 설명이 꺼진 상태로 시작
+let showHelp = false;
+function toggleHelp() { showHelp = !showHelp; }
+
 function rand(a, b) { return a + Math.random() * (b - a); }
 
 // ---------- 파이터 ----------
@@ -740,7 +744,9 @@ window.addEventListener('keydown', ev => {
   if ([' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(ev.key)) ev.preventDefault();
   if (ev.key === ' ') keys.space = true;
   if (ev.repeat) return;
-  if (ev.key === 'f' || ev.key === 'F') { toggleFullscreen(); return; }
+  // 한글 입력 상태에서도 동작하도록 실제 키 위치(code)로 판단 (F = ㄹ, H = ㅗ)
+  if (ev.code === 'KeyF') { toggleFullscreen(); return; }
+  if (ev.code === 'KeyH') { toggleHelp(); return; }
 
   switch (game.scene) {
     case 'title':
@@ -772,6 +778,12 @@ window.addEventListener('keyup', ev => {
   }
 });
 window.addEventListener('blur', () => { keys.space = false; });
+// 웹 페이지 안에 넣어서(공유 링크 등) 열면 화면을 클릭해야 키 입력이 들어오므로,
+// 시작 화면에서는 클릭/터치로도 시작할 수 있게 함
+canvas.addEventListener('pointerdown', () => {
+  window.focus();
+  if (game.scene === 'title') startRun();
+});
 
 // ---------- 연출 ----------
 // 떠오르는 글자: 같은 대상의 글자끼리 겹치지 않도록 빈 줄(slot)에 쌓아 올림
@@ -1254,7 +1266,7 @@ function drawHUD() {
     const names = Object.entries(counts).map(([id, n]) => AUGMENTS.find(a => a.id === id).name + (n > 1 ? ` x${n}` : ''));
     text(`증강: ${names.join(', ')}`, 20, H - 46, 13, '#ddd', 'left', 'normal');
   }
-  text('→ 밀치기    ← 피하기    Space(홀드) 정신집중', W / 2, H - 18, 15, '#bbb', 'center', 'normal');
+  if (showHelp) text('→ 밀치기    ← 피하기    Space(홀드) 정신집중    H 설명 끄기', W / 2, H - 18, 15, '#bbb', 'center', 'normal');
 }
 
 function drawFloats() {
@@ -1278,6 +1290,17 @@ function statsLine() {
     `   반격 x${s.counterMult.toFixed(1)}` + (s.fastCounter ? ` (0.5초 안 x${RULES.fastCounterMult.toFixed(1)})` : '');
 }
 
+// 둥근 사각형 경로 (fill/stroke는 호출한 쪽에서)
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
 function drawTitle() {
   drawBackground();
   dim(0.5);
@@ -1290,13 +1313,46 @@ function drawTitle() {
   } else {
     text('증강 손바닥치기', W / 2, 128, 64, '#ffd166');
   }
-  text('발은 고정, 손바닥으로 밀고 피해서 상대의 균형을 무너뜨려라', W / 2, 262, 20, '#eee', 'center', 'normal');
-  text('→  밀치기', W / 2, 310, 20, '#f4a261');
-  text('←  피하기 (상대가 헛밀면 집중력이 깎임)', W / 2, 340, 20, '#8ecae6');
-  text('Space 홀드  정신집중 (집중력을 써서 균형 회복, 대신 밀리면 2배 피해)', W / 2, 370, 20, '#bde0fe');
+  if (showHelp) drawHelpPanel();
   const blink = Math.sin(game.time * 4) > 0;
-  if (blink) text('Space를 눌러 시작', W / 2, 440, 26, '#fff');
-  text('F  전체화면 켜기/끄기', W / 2, 495, 15, '#999', 'center', 'normal');
+  if (blink) text('Space 또는 클릭으로 시작', W / 2, showHelp ? 440 : 360, 26, '#fff');
+  text(`F  전체화면 켜기/끄기     H  설명 ${showHelp ? '끄기' : '켜기'}`, W / 2, 495, 15, '#ffffff', 'center', 'normal');
+}
+
+// 조작 설명: 어두운 패널 위에 키 표시 + 설명 (배경이 화려해도 잘 보이게)
+function drawHelpPanel() {
+  const px = 110, py = 236, pw = W - 220, ph = 158;
+  roundRect(px, py, pw, ph, 12);
+  ctx.fillStyle = 'rgba(10, 12, 28, 0.82)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 209, 102, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  const prevOutline = textOutline;
+  textOutline = false;                         // 패널 안은 테두리 없이 (어두운 바탕이라 충분히 보임)
+  text('발은 고정! 손바닥으로 밀고 피해서 상대의 균형을 무너뜨려라', W / 2, py + 24, 18, '#ffffff');
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
+  ctx.fillRect(px + 20, py + 44, pw - 40, 1);
+  const rows = [
+    ['→', '#f4a261', '밀치기', '상대 균형을 깎음 (밀치기만 연속 4번 하면 경련: 공격속도 감소)'],
+    ['←', '#8ecae6', '피하기', '상대가 헛밀면 상대 집중력 -10, 1초 안에 밀면 반격 x1.2'],
+    ['Space 홀드', '#bde0fe', '정신집중', '집중력으로 균형 회복 (대신 밀리면 2배 피해)'],
+  ];
+  rows.forEach(([key, color, name, desc], i) => {
+    const y = py + 72 + i * 32;
+    // 키 표시 상자
+    const kw = 110, kx = px + 24;
+    roundRect(kx, y - 13, kw, 26, 6);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    text(key, kx + kw / 2, y, 15, color);
+    text(name, kx + kw + 16, y, 17, color, 'left');
+    text(desc, kx + kw + 96, y, 15, '#e8e8f0', 'left', 'normal');
+  });
+  textOutline = prevOutline;
 }
 
 function drawAugment() {
