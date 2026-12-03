@@ -45,6 +45,139 @@ function toggleFullscreen() {
   } catch (e) { /* 지원 안 하는 환경 무시 */ }
 }
 
+// ---------- 소리 (파일 없이 Web Audio로 직접 합성) ----------
+// 브라우저 정책상 첫 키 입력/클릭 이후에만 소리를 낼 수 있음 → initAudio()를 입력 때 호출
+const sound = {
+  ctx: null, master: null, music: null, sfx: null, noise: null,
+  muted: false, bgmOn: false, nextNote: 0, step: 0,
+};
+const BGM_BPM = 112;
+function initAudio() {
+  try {
+    if (!sound.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ac = new AC();
+      sound.ctx = ac;
+      sound.master = ac.createGain();
+      sound.master.gain.value = sound.muted ? 0 : 0.8;
+      sound.master.connect(ac.destination);
+      sound.music = ac.createGain(); sound.music.gain.value = 0.16; sound.music.connect(sound.master);
+      sound.sfx = ac.createGain();   sound.sfx.gain.value = 0.55;   sound.sfx.connect(sound.master);
+      // 타격음·하이햇용 흰 소음 1초
+      const buf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      sound.noise = buf;
+    }
+    if (sound.ctx.state === 'suspended') sound.ctx.resume();
+    if (!sound.bgmOn) { sound.bgmOn = true; sound.nextNote = sound.ctx.currentTime + 0.1; sound.step = 0; }
+  } catch (e) { /* 소리 없이 진행 */ }
+}
+function toggleMute() {
+  sound.muted = !sound.muted;
+  if (sound.master) sound.master.gain.setTargetAtTime(sound.muted ? 0 : 0.8, sound.ctx.currentTime, 0.02);
+}
+
+// 짧은 음 하나: 파형·주파수(시작→끝)·길이·음량
+function tone(type, f0, f1, dur, vol, out, t = sound.ctx.currentTime) {
+  const ac = sound.ctx, o = ac.createOscillator(), g = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(out);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+// 소음 한 번: 필터 종류·중심 주파수(시작→끝)·길이·음량
+function noiseBurst(filterType, f0, f1, dur, vol, out, t = sound.ctx.currentTime) {
+  const ac = sound.ctx, src = ac.createBufferSource(), flt = ac.createBiquadFilter(), g = ac.createGain();
+  src.buffer = sound.noise;
+  flt.type = filterType;
+  flt.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) flt.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(flt); flt.connect(g); g.connect(out);
+  src.start(t, Math.random() * 0.5); src.stop(t + dur + 0.02);
+}
+function canPlay() { return sound.ctx && sound.ctx.state === 'running'; }
+
+// 효과음
+const sfx = {
+  // 밀치기 적중: 낮은 '퍽' + 짝 소리. 세게 맞을수록 크고 낮게
+  hit(power = 1) {
+    if (!canPlay()) return;
+    const p = Math.min(1.8, Math.max(0.5, power));
+    tone('sine', 150 / Math.sqrt(p), 45, 0.18 + 0.05 * p, 0.9 * Math.min(1, p), sound.sfx);
+    noiseBurst('bandpass', 1800, 700, 0.09, 0.7 * Math.min(1.2, p), sound.sfx);
+  },
+  // 맞부딪힘: 손바닥끼리 '짝' + 짧은 금속성 울림
+  clash() {
+    if (!canPlay()) return;
+    noiseBurst('highpass', 2500, 2500, 0.07, 0.9, sound.sfx);
+    tone('triangle', 880, 860, 0.25, 0.25, sound.sfx);
+    tone('triangle', 1320, 1300, 0.2, 0.15, sound.sfx);
+  },
+  // 헛침/피하기: 바람 가르는 '휙'
+  whoosh(vol = 0.35) {
+    if (!canPlay()) return;
+    noiseBurst('bandpass', 500, 2200, 0.16, vol, sound.sfx);
+  },
+  // 쓰러짐: 묵직한 쿵
+  ko() {
+    if (!canPlay()) return;
+    tone('sine', 110, 35, 0.6, 1, sound.sfx);
+    noiseBurst('lowpass', 600, 120, 0.4, 0.6, sound.sfx);
+  },
+  // 메뉴 이동/선택
+  tick() { if (canPlay()) tone('square', 660, 660, 0.05, 0.08, sound.sfx); },
+  select() {
+    if (!canPlay()) return;
+    const t = sound.ctx.currentTime;
+    tone('square', 523, 523, 0.08, 0.1, sound.sfx, t);
+    tone('square', 784, 784, 0.12, 0.1, sound.sfx, t + 0.07);
+  },
+  // 라운드 승리/패배 짧은 멜로디
+  win() {
+    if (!canPlay()) return;
+    const t = sound.ctx.currentTime;
+    [523, 659, 784, 1047].forEach((f, i) => tone('square', f, f, 0.16, 0.1, sound.sfx, t + i * 0.1));
+  },
+  lose() {
+    if (!canPlay()) return;
+    const t = sound.ctx.currentTime;
+    [392, 330, 262, 196].forEach((f, i) => tone('triangle', f, f, 0.22, 0.18, sound.sfx, t + i * 0.14));
+  },
+};
+
+// 배경음: 북(킥)·박수(스네어)·하이햇 + 베이스 (Am - F - C - G 반복, 16칸 x 4마디)
+const BGM_BASS = [55, 43.65, 65.41, 49];    // A1, F1, C2, G1
+function scheduleBgmStep(step, t) {
+  const bar = Math.floor(step / 16) % 4, s = step % 16, out = sound.music;
+  if (s === 0 || s === 8 || s === 10) tone('sine', 120, 40, 0.22, 1, out, t);          // 킥
+  if (s === 4 || s === 12) noiseBurst('bandpass', 1500, 900, 0.12, 0.6, out, t);       // 박수
+  if (s % 2 === 0) noiseBurst('highpass', 7000, 7000, 0.03, s % 4 === 2 ? 0.35 : 0.2, out, t); // 하이햇
+  if (s % 2 === 0) {                                                                     // 베이스 (8분음표)
+    const root = BGM_BASS[bar] * (s === 6 || s === 14 ? 2 : 1);
+    tone('triangle', root * 2, root * 2, 0.16, 0.5, out, t);
+  }
+  if (s === 0) tone('square', BGM_BASS[bar] * 8, BGM_BASS[bar] * 8, 0.35, 0.06, out, t); // 마디 첫 박 강조음
+}
+function updateMusic() {
+  if (!sound.bgmOn || !canPlay()) return;
+  const stepDur = 60 / BGM_BPM / 4;
+  // 화면이 잠깐 멈췄다 돌아오면 밀린 음을 한꺼번에 치지 않도록 건너뜀
+  if (sound.nextNote < sound.ctx.currentTime - 0.2) sound.nextNote = sound.ctx.currentTime + 0.05;
+  while (sound.nextNote < sound.ctx.currentTime + 0.12) {
+    scheduleBgmStep(sound.step, sound.nextNote);
+    sound.nextNote += stepDur;
+    sound.step = (sound.step + 1) % 64;
+  }
+}
+
 // ---------- 이미지 (VARCO 이미지가 있으면 사용, 없으면 도형으로 대체) ----------
 // 모든 캐릭터 이미지는 "오른쪽을 바라보는" 방향으로 만들면 됨. 상대는 자동 좌우반전.
 const IMG_STATES = ['idle', 'windup', 'push', 'dodge', 'focus', 'hit', 'down', 'win'];
@@ -335,6 +468,7 @@ function startDodge(f) {
   if (!canAct(f) || f.dodgeCd > 0) return false;
   endFocus(f, true);
   f.attackStreak = 0;          // 피하기를 섞으면 연속 공격 초기화 (경련 방지)
+  if (f.isPlayer) sfx.whoosh(0.2);   // 내 피하기 동작 소리 (작게)
   f.dodgeTimer = RULES.dodgeWindow;
   f.dodgeCd = RULES.dodgeCooldown;
   return true;
@@ -383,6 +517,7 @@ function resolveAttack(att, def) {
       if (isSuperFocus(f)) addFloat(f, '초집중!', '#ff9f1c');
     }
     addFloat(null, '맞부딪힘!', '#bde0fe');
+    sfx.clash();
     game.shake = Math.max(game.shake, 10);
     game.hitStop = RULES.hitStop;
     addImpact((att.x + def.x) / 2, GROUND - 130, 0.8);  // 손바닥이 맞닿은 곳
@@ -390,6 +525,7 @@ function resolveAttack(att, def) {
     // 회피 성공 → 공격자가 헛힘
     att.stagger = RULES.whiffStagger;
     addFloat(def, '회피!', '#8ecae6');
+    sfx.whoosh(0.45);
     // [전직 - 마법사] 빗나가면 집중력이 크게 깎임
     const whiffMind = RULES.whiffMindPenalty * (att.stats.mage ? RULES.mageWhiffMult : 1);
     att.mind = Math.max(0, att.mind - whiffMind);
@@ -414,6 +550,7 @@ function resolveAttack(att, def) {
     if (wasFocusing) dmg *= RULES.focusVulnMult;
     if (isCounter) dmg *= counterMult;
     def.balance -= dmg;
+    sfx.hit(dmg / 14);        // 피해가 클수록 묵직한 타격음
     // [위기의식] 적중하면 해제, 빗나감 횟수 초기화 (발동 중이었다면 이번 피해에 이미 반영됨)
     att.missStreak = 0;
     att.crisisActive = false;
@@ -736,6 +873,8 @@ function updateFight(dt) {
     game.winner = e.down ? 'player' : 'enemy';
     game.phase = 'end';
     game.timer = RULES.roundEndTime;
+    sfx.ko();
+    setTimeout(() => (game.winner === 'player' ? sfx.win() : sfx.lose()), 450);
   }
 }
 
@@ -744,14 +883,17 @@ window.addEventListener('keydown', ev => {
   if ([' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(ev.key)) ev.preventDefault();
   if (ev.key === ' ') keys.space = true;
   if (ev.repeat) return;
-  // 한글 입력 상태에서도 동작하도록 실제 키 위치(code)로 판단 (F = ㄹ, H = ㅗ)
+  initAudio();   // 첫 키 입력에서 소리 시작 (브라우저 자동재생 정책)
+  // 한글 입력 상태에서도 동작하도록 실제 키 위치(code)로 판단 (F = ㄹ, H = ㅗ, M = ㅡ)
   if (ev.code === 'KeyF') { toggleFullscreen(); return; }
   if (ev.code === 'KeyH') { toggleHelp(); return; }
+  if (ev.code === 'KeyM') { toggleMute(); return; }
 
   switch (game.scene) {
     case 'title':
       if (ev.key === ' ') {
         if (!document.fullscreenElement) toggleFullscreen();
+        sfx.select();
         startRun();
       }
       break;
@@ -761,13 +903,13 @@ window.addEventListener('keydown', ev => {
       else if (ev.key === 'ArrowLeft') startDodge(game.player);
       break;
     case 'augment':
-      if (ev.key === 'ArrowLeft') game.choiceIdx = (game.choiceIdx + 2) % 3;
-      else if (ev.key === 'ArrowRight') game.choiceIdx = (game.choiceIdx + 1) % 3;
-      else if (ev.key === ' ') pickAugment();
+      if (ev.key === 'ArrowLeft') { game.choiceIdx = (game.choiceIdx + 2) % 3; sfx.tick(); }
+      else if (ev.key === 'ArrowRight') { game.choiceIdx = (game.choiceIdx + 1) % 3; sfx.tick(); }
+      else if (ev.key === ' ') { sfx.select(); pickAugment(); }
       break;
     case 'gameover':
     case 'victory':
-      if (ev.key === ' ') startRun();
+      if (ev.key === ' ') { sfx.select(); startRun(); }
       break;
   }
 });
@@ -782,7 +924,8 @@ window.addEventListener('blur', () => { keys.space = false; });
 // 시작 화면에서는 클릭/터치로도 시작할 수 있게 함
 canvas.addEventListener('pointerdown', () => {
   window.focus();
-  if (game.scene === 'title') startRun();
+  initAudio();
+  if (game.scene === 'title') { sfx.select(); startRun(); }
 });
 
 // ---------- 연출 ----------
@@ -1266,7 +1409,7 @@ function drawHUD() {
     const names = Object.entries(counts).map(([id, n]) => AUGMENTS.find(a => a.id === id).name + (n > 1 ? ` x${n}` : ''));
     text(`증강: ${names.join(', ')}`, 20, H - 46, 13, '#ddd', 'left', 'normal');
   }
-  if (showHelp) text('→ 밀치기    ← 피하기    Space(홀드) 정신집중    H 설명 끄기', W / 2, H - 18, 15, '#bbb', 'center', 'normal');
+  if (showHelp) text('→ 밀치기    ← 피하기    Space(홀드) 정신집중    H 설명 끄기    M 소리', W / 2, H - 18, 15, '#bbb', 'center', 'normal');
 }
 
 function drawFloats() {
@@ -1316,7 +1459,7 @@ function drawTitle() {
   if (showHelp) drawHelpPanel();
   const blink = Math.sin(game.time * 4) > 0;
   if (blink) text('Space 또는 클릭으로 시작', W / 2, showHelp ? 440 : 360, 26, '#fff');
-  text(`F  전체화면 켜기/끄기     H  설명 ${showHelp ? '끄기' : '켜기'}`, W / 2, 495, 15, '#ffffff', 'center', 'normal');
+  text(`F  전체화면 켜기/끄기     H  설명 ${showHelp ? '끄기' : '켜기'}     M  소리 ${sound.muted ? '켜기' : '끄기'}`, W / 2, 495, 15, '#ffffff', 'center', 'normal');
 }
 
 // 조작 설명: 어두운 패널 위에 키 표시 + 설명 (배경이 화려해도 잘 보이게)
@@ -1456,4 +1599,6 @@ function loop(now) {
   render();
   requestAnimationFrame(loop);
 }
+// 배경음 예약은 화면 갱신과 따로 돌려서 프레임이 끊겨도 박자가 흔들리지 않게 함
+setInterval(updateMusic, 25);
 requestAnimationFrame(loop);
