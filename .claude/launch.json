@@ -4,7 +4,7 @@
     {
       "name": "game",
       "runtimeExecutable": "powershell",
-      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Users\\mbc\\AppData\\Local\\Temp\\claude\\1e29241e9becde6f\\eaaf7063-c18e-4b21-b28c-8332287f15f5\\scratchpad\\serve.ps1", "C:\\Project\\MBCWebGamePractice", "8123"],
+      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\Project\\MBCWebGamePractice\\.claude\\serve.ps1", "C:\\Project\\MBCWebGamePractice", "8123"],
       "port": 8123
     }
   ]
